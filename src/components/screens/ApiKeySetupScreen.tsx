@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { CompanionCharacter } from '../../types';
 import { apiFetch, clearUnreachableOriginsCache } from '../../utils/apiConfig';
-import { extractClientGeminiKey } from '../../utils/clientGeminiEngine';
+import { extractClientGeminiKey, MIN_GEMINI_API_KEY_LENGTH } from '../../utils/clientGeminiEngine';
 import { Storage } from '../../utils/storage';
 import { AlyaBrandLogo } from '../common/AlyaBrandLogo';
 
@@ -46,9 +46,17 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
   const isJarvis = currentCompanion === 'jarvis';
 
   const handleTestKey = async () => {
+    const rawTrimmed = apiKey.trim();
     const keyToTest = extractClientGeminiKey(apiKey);
     if (keyToTest && keyToTest !== apiKey) {
       setApiKey(keyToTest);
+    }
+    if (rawTrimmed && (!keyToTest || keyToTest.length < MIN_GEMINI_API_KEY_LENGTH)) {
+      setTestResult({
+        status: 'error',
+        message: 'API key is empty or too short. Please paste your complete Gemini API key.',
+      });
+      return;
     }
     if (!keyToTest && !hasServerKey) {
       setTestResult({
@@ -86,14 +94,14 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
         } else {
           setTestResult({
             status: 'error',
-            message: data.message || 'Invalid API key. Please check your key and try again.',
+            message: data.message || 'Key validation failed.',
           });
         }
       }
-    } catch {
+    } catch (err: any) {
       setTestResult({
         status: 'error',
-        message: 'Network connection error. Please check your internet connection.',
+        message: err?.message || 'Network connection error. Please check your internet connection.',
       });
     } finally {
       setIsTesting(false);
@@ -101,7 +109,15 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
   };
 
   const handleSaveAndConnect = async () => {
+    const rawTrimmed = apiKey.trim();
     const trimmed = extractClientGeminiKey(apiKey);
+    if (rawTrimmed && (!trimmed || trimmed.length < MIN_GEMINI_API_KEY_LENGTH)) {
+      setTestResult({
+        status: 'error',
+        message: 'API key is empty or too short. Please paste your complete Gemini API key.',
+      });
+      return;
+    }
     if (!trimmed && !hasServerKey) {
       setTestResult({
         status: 'error',
@@ -206,7 +222,18 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
                   setTestResult({ status: 'idle', message: '' });
                 }
               }}
-              placeholder="AIzaSy..."
+              onPaste={(e) => {
+                const pasted = e.clipboardData?.getData('text') || '';
+                const extracted = extractClientGeminiKey(pasted);
+                if (extracted && extracted.length >= MIN_GEMINI_API_KEY_LENGTH) {
+                  e.preventDefault();
+                  setApiKey(extracted);
+                  Storage.saveApiKey(extracted);
+                  clearUnreachableOriginsCache();
+                  setTestResult({ status: 'idle', message: '' });
+                }
+              }}
+              placeholder="Paste Gemini API key (AQ... or AIza...)"
               className="w-full pl-3.5 pr-10 py-3 rounded-xl bg-black/60 border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-pink-500/50 font-mono tracking-wider transition-all"
             />
             <button

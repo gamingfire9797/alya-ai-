@@ -18,9 +18,12 @@ import { TimeEngine } from './time';
  *   or the AI Studio preview iframe bridge placeholder (`window.GEMINI_API_KEY`).
  */
 
+export const MIN_GEMINI_API_KEY_LENGTH = 16;
+
 /**
  * Extracts and cleans a Google Gemini API key from pasted input (handling quotes,
- * spaces, newlines, or `GEMINI_API_KEY=...` prefixes often copied on mobile).
+ * spaces, newlines, or `GEMINI_API_KEY=` / `GOOGLE_API_KEY=` labels often copied on mobile).
+ * Supports both new Google AI Studio Authentication Keys (`AQ...`) and legacy keys (`AIza...`).
  */
 export function extractClientGeminiKey(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
@@ -28,25 +31,21 @@ export function extractClientGeminiKey(raw?: string | null): string {
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .trim()
     .replace(/^['"]+|['"]+$/g, '')
-    .trim();
+    .trim()
+    .replace(/^(?:export\s+)?(?:GEMINI_API_KEY|GOOGLE_API_KEY|API_KEY)\s*[:=]\s*/i, '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/\s+/g, '');
 
   if (
     !cleaned ||
-    cleaned === 'MY_GEMINI_API_KEY' ||
-    cleaned === 'YOUR_GEMINI_API_KEY' ||
-    cleaned === 'undefined' ||
-    cleaned === 'null'
+    /^(MY_GEMINI_API_KEY|YOUR_GEMINI_API_KEY|YOUR_API_KEY|undefined|null)$/i.test(cleaned) ||
+    cleaned.startsWith('__AISTUDIO_')
   ) {
     return '';
   }
 
-  // Extract an AIza... token even if the user pasted surrounding labels/quotes/env assignment
-  const aizaMatch = cleaned.match(/AIza[0-9A-Za-z_-]{20,}/);
-  if (aizaMatch) {
-    return aizaMatch[0];
-  }
-
-  return cleaned.replace(/\s+/g, '');
+  return cleaned;
 }
 
 function sanitizeClientKey(raw?: string | null): string {
@@ -102,7 +101,7 @@ export function hasUsableClientGeminiKey(explicitKey?: string): boolean {
   if (key === 'GEMINI_API_KEY') {
     return isAiStudioIframeBridgeAvailable();
   }
-  return (key.startsWith('AIza') && key.length >= 20) || (!key.startsWith('AQ.') && key.length >= 28);
+  return key.length >= MIN_GEMINI_API_KEY_LENGTH;
 }
 
 function createClientGenAI(apiKey: string): GoogleGenAI {
@@ -215,20 +214,42 @@ function formatClientGeminiContents(
   return contents;
 }
 
+export function extractExactGeminiErrorMessage(error: any): string {
+  if (!error) return '';
+  if (typeof error?.error?.message === 'string' && error.error.message.trim()) {
+    return error.error.message.trim();
+  }
+  const raw = (typeof error === 'string' ? error : error?.message || String(error || '')).trim();
+  if (!raw) return '';
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+      return parsed.error.message.trim();
+    }
+  } catch {}
+
+  const braceStart = raw.indexOf('{');
+  const braceEnd = raw.lastIndexOf('}');
+  if (braceStart !== -1 && braceEnd > braceStart) {
+    try {
+      const parsed = JSON.parse(raw.slice(braceStart, braceEnd + 1));
+      if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+        return parsed.error.message.trim();
+      }
+    } catch {}
+  }
+
+  return raw;
+}
+
 export function classifyGeminiProviderError(error: any): {
   message: string;
   errorType: 'invalid_key' | 'quota' | 'high_demand' | 'network' | 'api_error';
   statusCode: number;
   retryable: boolean;
 } {
-  let rawMsg = error?.message || String(error || '');
-  try {
-    const parsed = typeof rawMsg === 'string' ? JSON.parse(rawMsg) : rawMsg;
-    if (parsed?.error?.message) {
-      rawMsg = parsed.error.message;
-    }
-  } catch {}
-
+  const rawMsg = extractExactGeminiErrorMessage(error);
   const lower = `${rawMsg} ${error?.status || ''} ${error?.code || ''}`.toLowerCase();
 
   const isModelAccessError =
@@ -243,8 +264,7 @@ export function classifyGeminiProviderError(error: any): {
     (lower.includes('permission_denied') && !isModelAccessError)
   ) {
     return {
-      message:
-        'Gemini API authentication failed (API key not valid). Please open Menu → Settings and enter a valid Gemini API key (starting with "AIza...").',
+      message: rawMsg || 'Gemini API authentication failed (HTTP 401).',
       errorType: 'invalid_key',
       statusCode: 401,
       retryable: false,
@@ -253,8 +273,7 @@ export function classifyGeminiProviderError(error: any): {
 
   if (lower.includes('429') || lower.includes('resource_exhausted') || lower.includes('quota') || lower.includes('rate')) {
     return {
-      message:
-        'Gemini API quota or rate limit reached (HTTP 429). Please wait a moment and try again, or configure a dedicated Gemini API key in Settings.',
+      message: rawMsg || 'Gemini API quota or rate limit reached (HTTP 429).',
       errorType: 'quota',
       statusCode: 429,
       retryable: true,
@@ -263,7 +282,7 @@ export function classifyGeminiProviderError(error: any): {
 
   if (lower.includes('503') || lower.includes('overloaded') || lower.includes('unavailable')) {
     return {
-      message: 'Gemini AI model is temporarily overloaded (HTTP 503). Please try again in a moment.',
+      message: rawMsg || 'Gemini AI model is temporarily overloaded (HTTP 503).',
       errorType: 'high_demand',
       statusCode: 503,
       retryable: true,
@@ -273,7 +292,9 @@ export function classifyGeminiProviderError(error: any): {
   if (lower.includes('failed to fetch') || lower.includes('networkerror') || lower.includes('load failed')) {
     return {
       message:
-        'Network error while connecting to Google Gemini API (generativelanguage.googleapis.com). Please verify your internet connection.',
+        rawMsg
+          ? `Network error connecting to generativelanguage.googleapis.com: ${rawMsg}`
+          : 'Network error while connecting to Google Gemini API (generativelanguage.googleapis.com). Please verify your internet connection.',
       errorType: 'network',
       statusCode: 502,
       retryable: false,
@@ -337,13 +358,26 @@ async function generateClientContentWithFallback(
  * Executes a direct `/api/validate-key` equivalent on the client.
  */
 export async function executeDirectValidateKey(body: any): Promise<Response> {
-  const key = resolveClientGeminiKey(body?.apiKey);
-  if (!key) {
+  const rawProvided = typeof body?.apiKey === 'string' ? body.apiKey : typeof body?.userApiKey === 'string' ? body.userApiKey : '';
+  const cleanedExplicit = extractClientGeminiKey(rawProvided);
+  if (rawProvided.trim().length > 0 && cleanedExplicit.length < MIN_GEMINI_API_KEY_LENGTH) {
+    return new Response(
+      JSON.stringify({
+        valid: false,
+        errorType: 'invalid_key',
+        message: 'API key is empty or too short. Please paste your complete Gemini API key.',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+
+  const key = cleanedExplicit || resolveClientGeminiKey();
+  if (!key || (key !== 'GEMINI_API_KEY' && key.length < MIN_GEMINI_API_KEY_LENGTH)) {
     return new Response(
       JSON.stringify({
         valid: false,
         errorType: 'missing_key',
-        message: 'No Gemini API key entered. Please enter a valid Gemini API key (starting with "AIza...").',
+        message: 'No Gemini API key entered. Please enter your Gemini API key.',
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     );
@@ -377,11 +411,11 @@ export async function executeDirectValidateKey(body: any): Promise<Response> {
  */
 export async function executeDirectChat(body: any): Promise<Response> {
   const key = resolveClientGeminiKey(body?.userApiKey || body?.apiKey);
-  if (!key) {
+  if (!key || (key !== 'GEMINI_API_KEY' && key.length < MIN_GEMINI_API_KEY_LENGTH)) {
     return new Response(
       JSON.stringify({
         error:
-          'No Gemini API key is configured. Please open Menu → Settings and enter your Gemini API key (AIza...).',
+          'No Gemini API key is configured. Please open Menu → Settings and enter your Gemini API key.',
         errorType: 'missing_key',
         retryable: false,
         success: false,
@@ -450,11 +484,11 @@ export async function executeDirectChat(body: any): Promise<Response> {
  */
 export async function executeDirectChatStream(body: any): Promise<Response> {
   const key = resolveClientGeminiKey(body?.userApiKey || body?.apiKey);
-  if (!key) {
+  if (!key || (key !== 'GEMINI_API_KEY' && key.length < MIN_GEMINI_API_KEY_LENGTH)) {
     return new Response(
       JSON.stringify({
         error:
-          'No Gemini API key is configured. Please open Menu → Settings and enter your Gemini API key (AIza...).',
+          'No Gemini API key is configured. Please open Menu → Settings and enter your Gemini API key.',
         errorType: 'missing_key',
         retryable: false,
       }),

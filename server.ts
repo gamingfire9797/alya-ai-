@@ -33,13 +33,27 @@ app.use('/api', (req, res, next) => {
   next();
 });
 
+const MIN_GEMINI_API_KEY_LENGTH = 16;
+
 function sanitizeApiKey(raw?: string): string {
   if (!raw || typeof raw !== 'string') return '';
-  const trimmed = raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
-  if (!trimmed || trimmed === 'MY_GEMINI_API_KEY' || trimmed === 'undefined' || trimmed === 'null') {
+  const cleaned = raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim()
+    .replace(/^(?:export\s+)?(?:GEMINI_API_KEY|GOOGLE_API_KEY|API_KEY)\s*[:=]\s*/i, '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .replace(/\s+/g, '');
+
+  if (
+    !cleaned ||
+    /^(MY_GEMINI_API_KEY|YOUR_GEMINI_API_KEY|YOUR_API_KEY|undefined|null)$/i.test(cleaned)
+  ) {
     return '';
   }
-  return trimmed;
+  return cleaned;
 }
 
 function getServerApiKey(): string {
@@ -72,7 +86,7 @@ function isServerKeyCurrentlyMarkedInvalid(): boolean {
 }
 
 function isLikelyUsableKeyString(key: string): boolean {
-  return Boolean(key && key.length >= 20);
+  return Boolean(key && key.length >= MIN_GEMINI_API_KEY_LENGTH && !key.startsWith('__AISTUDIO_'));
 }
 
 function createGeminiClient(key: string): GoogleGenAI {
@@ -222,6 +236,35 @@ function formatGeminiContents(
   return contents;
 }
 
+function extractRawGeminiErrorMessage(error: any): string {
+  if (!error) return '';
+  if (typeof error?.error?.message === 'string' && error.error.message.trim()) {
+    return error.error.message.trim();
+  }
+  const raw = (typeof error === 'string' ? error : error?.message || String(error || '')).trim();
+  if (!raw) return '';
+
+  try {
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+      return parsed.error.message.trim();
+    }
+  } catch (_) {}
+
+  const braceStart = raw.indexOf('{');
+  const braceEnd = raw.lastIndexOf('}');
+  if (braceStart !== -1 && braceEnd > braceStart) {
+    try {
+      const parsed = JSON.parse(raw.slice(braceStart, braceEnd + 1));
+      if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+        return parsed.error.message.trim();
+      }
+    } catch (_) {}
+  }
+
+  return raw;
+}
+
 function getGeminiErrorMessage(error: any): {
   message: string;
   errorType: string;
@@ -229,14 +272,7 @@ function getGeminiErrorMessage(error: any): {
   statusCode: number;
   retryable: boolean;
 } {
-  let rawMsg = error?.message || String(error || '');
-  try {
-    const parsed = typeof rawMsg === 'string' ? JSON.parse(rawMsg) : rawMsg;
-    if (parsed?.error?.message) {
-      rawMsg = parsed.error.message;
-    }
-  } catch (_) {}
-
+  const rawMsg = extractRawGeminiErrorMessage(error);
   const errString = (
     rawMsg +
     ' ' +
@@ -247,30 +283,20 @@ function getGeminiErrorMessage(error: any): {
     String(error || '')
   ).toLowerCase();
 
-  if (errString.includes('access_token_type_unsupported')) {
-    return {
-      message:
-        'No active Gemini API key is configured. Please check or select a valid GEMINI_API_KEY in Settings > Secrets (or enter a valid "AIza..." Gemini API key in App Settings).',
-      errorType: 'invalid_key',
-      isHighDemand: false,
-      statusCode: 401,
-      retryable: false,
-    };
-  }
+  const isModelAccessError =
+    errString.includes('model') || errString.includes('not found') || errString.includes('is not supported');
 
   if (
+    errString.includes('access_token_type_unsupported') ||
     errString.includes('api_key_invalid') ||
     errString.includes('api key not valid') ||
     errString.includes('unauthenticated') ||
     errString.includes('401') ||
-    errString.includes('403') ||
-    errString.includes('unauthorized') ||
-    errString.includes('permission_denied') ||
-    errString.includes('not valid')
+    ((errString.includes('403') || errString.includes('unauthorized') || errString.includes('permission_denied')) &&
+      !isModelAccessError)
   ) {
     return {
-      message:
-        'Gemini API authentication failed (API key not valid). Please check GEMINI_API_KEY in Settings > Secrets or enter a valid "AIza..." Gemini API key in App Settings.',
+      message: rawMsg || 'Gemini API authentication failed (HTTP 401).',
       errorType: 'invalid_key',
       isHighDemand: false,
       statusCode: 401,
@@ -297,8 +323,7 @@ function getGeminiErrorMessage(error: any): {
     errString.includes('rate-limit')
   ) {
     return {
-      message:
-        'Gemini API quota or rate limit reached (HTTP 429). Please wait a moment and try again, or add your own Gemini API key in Settings.',
+      message: rawMsg || 'Gemini API quota or rate limit reached (HTTP 429).',
       errorType: 'quota',
       isHighDemand: true,
       statusCode: 429,
@@ -308,7 +333,7 @@ function getGeminiErrorMessage(error: any): {
 
   if (isHighDemand) {
     return {
-      message: 'Gemini AI model is temporarily overloaded or timed out. Please try again in a moment.',
+      message: rawMsg || 'Gemini AI model is temporarily overloaded or timed out (HTTP 503).',
       errorType: 'high_demand',
       isHighDemand: true,
       statusCode: 429,
@@ -832,9 +857,7 @@ app.get('/api/time', (req, res) => {
 // API Health / Status
 app.get(['/api/status', '/api/health'], (req, res) => {
   const serverKey = getServerApiKey();
-  const hasValidFormatKey = Boolean(
-    serverKey && ((serverKey.startsWith('AIza') && serverKey.length >= 20) || serverKey.startsWith('__AISTUDIO_')),
-  );
+  const hasValidFormatKey = Boolean(serverKey && isLikelyUsableKeyString(serverKey));
   const effectiveValid = hasValidFormatKey && !isServerKeyCurrentlyMarkedInvalid();
   res.json({
     status: 'online',
@@ -1593,10 +1616,20 @@ app.put('/api/user/preferences', (req, res) => {
 
 // Key validation
 app.post('/api/validate-key', async (req, res) => {
-  const userKey = ((req.body?.apiKey || req.body?.userApiKey || req.headers['x-gemini-api-key'] || '') as string).trim();
-  const cleanUserKey = sanitizeApiKey(userKey);
+  const rawUserKey = String(req.body?.apiKey || req.body?.userApiKey || req.headers['x-gemini-api-key'] || '').trim();
+  const cleanUserKey = sanitizeApiKey(rawUserKey);
+
+  if (rawUserKey && (!cleanUserKey || !isLikelyUsableKeyString(cleanUserKey))) {
+    res.json({
+      valid: false,
+      errorType: 'invalid_key',
+      message: 'API key is empty or too short. Please paste your complete Gemini API key.',
+    });
+    return;
+  }
+
   try {
-    const client = getAIInstance(cleanUserKey);
+    const client = rawUserKey ? createGeminiClient(cleanUserKey) : getAIInstance('');
     if (!client) {
       res.json({
         valid: false,
@@ -1606,12 +1639,16 @@ app.post('/api/validate-key', async (req, res) => {
       return;
     }
 
-    const testPromise = generateGeminiContentWithFastFallback(client, {
-      contents: 'Ping',
-    }, 6000);
+    const testPromise = generateGeminiContentWithFastFallback(
+      client,
+      {
+        contents: 'Ping',
+      },
+      6000,
+    );
 
     const testResponse: any = await testPromise;
-    if (!isLikelyUsableKeyString(cleanUserKey)) {
+    if (!rawUserKey) {
       markServerKeyValidity(getServerApiKey(), true);
     }
     if (testResponse && testResponse.text) {
@@ -1627,7 +1664,7 @@ app.post('/api/validate-key', async (req, res) => {
     }
   } catch (err: any) {
     const errInfo = getGeminiErrorMessage(err);
-    if (errInfo.errorType === 'invalid_key' && !isLikelyUsableKeyString(cleanUserKey)) {
+    if (errInfo.errorType === 'invalid_key' && !rawUserKey) {
       markServerKeyValidity(getServerApiKey(), false);
     }
     res.json({
@@ -1706,6 +1743,7 @@ app.post('/api/chat', async (req, res) => {
     const contents = formatGeminiContents(history, cleanMsg, imageAttachment);
 
     const resultPromise = (async () => {
+      let firstClientError: any;
       let lastCandidateError: any;
       for (const candidate of candidates) {
         try {
@@ -1742,6 +1780,9 @@ app.post('/api/chat', async (req, res) => {
             success: true,
           };
         } catch (candidateErr: any) {
+          if (candidate.source === 'client_custom_key' && !firstClientError) {
+            firstClientError = candidateErr;
+          }
           lastCandidateError = candidateErr;
           const cErrInfo = getGeminiErrorMessage(candidateErr);
           if (candidate.source === 'server_env_key' && cErrInfo.errorType === 'invalid_key') {
@@ -1750,7 +1791,7 @@ app.post('/api/chat', async (req, res) => {
           console.info(`[AI Info] /api/chat candidate (${candidate.source}) could not complete request.`);
         }
       }
-      throw lastCandidateError || new Error('All AI key candidates failed.');
+      throw firstClientError || lastCandidateError || new Error('All AI key candidates failed.');
     })();
 
     inFlightRequests.set(dedupKey, resultPromise);
@@ -1846,6 +1887,7 @@ app.post('/api/chat/stream', async (req, res) => {
     const contents = formatGeminiContents(history, effectiveMessage, imageAttachment);
 
     let streamSucceeded = false;
+    let firstClientStreamError: any = null;
     let lastStreamError: any = null;
 
     for (const candidate of candidates) {
@@ -1933,6 +1975,9 @@ app.post('/api/chat/stream', async (req, res) => {
           break;
         }
       } catch (candidateErr: any) {
+        if (candidate.source === 'client_custom_key' && !firstClientStreamError) {
+          firstClientStreamError = candidateErr;
+        }
         lastStreamError = candidateErr;
         const cErrInfo = getGeminiErrorMessage(candidateErr);
         if (candidate.source === 'server_env_key' && cErrInfo.errorType === 'invalid_key') {
@@ -1946,7 +1991,7 @@ app.post('/api/chat/stream', async (req, res) => {
     }
 
     if (!streamSucceeded) {
-      throw lastStreamError || new Error('All AI stream candidates failed.');
+      throw firstClientStreamError || lastStreamError || new Error('All AI stream candidates failed.');
     }
   } catch (error: any) {
     const errInfo = getGeminiErrorMessage(error);

@@ -43,6 +43,7 @@ import { tryFirebaseUpdatePassword } from '../../utils/authService';
 import {
   extractClientGeminiKey,
   hasUsableClientGeminiKey,
+  MIN_GEMINI_API_KEY_LENGTH,
 } from '../../utils/clientGeminiEngine';
 import {
   apiFetch,
@@ -183,9 +184,24 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   };
 
   const handleTestKey = async () => {
+    const rawTrimmed = keyInput.trim();
     const keyToTest = extractClientGeminiKey(keyInput);
     if (keyToTest && keyToTest !== keyInput) {
       setKeyInput(keyToTest);
+    }
+    if (rawTrimmed && (!keyToTest || keyToTest.length < MIN_GEMINI_API_KEY_LENGTH)) {
+      setTestResult({
+        status: 'error',
+        message: 'API key is empty or too short. Please paste your complete Gemini API key.',
+      });
+      return;
+    }
+    if (!keyToTest && !hasGeminiKey) {
+      setTestResult({
+        status: 'error',
+        message: 'Please enter a Gemini API key first.',
+      });
+      return;
     }
     setIsTesting(true);
     setTestResult({ status: 'idle', message: '' });
@@ -205,8 +221,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       } else {
         setTestResult({ status: 'error', message: data.message || 'Key validation failed.' });
       }
-    } catch {
-      setTestResult({ status: 'error', message: 'Connection error while validating key.' });
+    } catch (err: any) {
+      setTestResult({ status: 'error', message: err?.message || 'Connection error while validating key.' });
     } finally {
       setIsTesting(false);
     }
@@ -214,8 +230,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
 
   const handleSaveKey = () => {
     const cleaned = extractClientGeminiKey(keyInput);
-    if (!cleaned) {
-      setTestResult({ status: 'error', message: 'Please enter a valid Gemini API key (starting with "AIza...").' });
+    if (!cleaned || cleaned.length < MIN_GEMINI_API_KEY_LENGTH) {
+      setTestResult({ status: 'error', message: 'API key is empty or too short. Please paste your complete Gemini API key.' });
       return;
     }
     persistCleanApiKey(cleaned, 'API key saved in device storage and ready to use!');
@@ -962,8 +978,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   const raw = e.target.value;
                   const extracted = extractClientGeminiKey(raw);
                   setKeyInput(raw);
-                  if (extracted.startsWith('AIza') && extracted.length >= 30 && extracted !== userApiKey) {
+                  if (extracted.length >= 28 && hasUsableClientGeminiKey(extracted) && extracted !== userApiKey) {
                     persistCleanApiKey(extracted, 'Gemini API key detected and saved automatically!');
+                  }
+                }}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData('text') || '';
+                  const extracted = extractClientGeminiKey(pasted);
+                  if (extracted && extracted.length >= MIN_GEMINI_API_KEY_LENGTH) {
+                    e.preventDefault();
+                    persistCleanApiKey(extracted, 'Gemini API key pasted and saved automatically!');
                   }
                 }}
                 onBlur={() => {
@@ -976,7 +1000,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     persistCleanApiKey(extracted, 'Gemini API key saved on device!');
                   }
                 }}
-                placeholder="Paste your Gemini API key (AIza...)"
+                placeholder="Paste your Gemini API key (AQ... or AIza...)"
                 className="w-full pl-3 pr-9 py-2 rounded-xl bg-black/60 border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-pink-500 font-mono"
               />
               <button
@@ -1015,7 +1039,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <button
                 type="button"
                 onClick={handleSaveKey}
-                disabled={!extractClientGeminiKey(keyInput)}
+                disabled={extractClientGeminiKey(keyInput).length < MIN_GEMINI_API_KEY_LENGTH}
                 className="flex-1 py-1.5 px-3 rounded-xl bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all shadow-md"
               >
                 <Check size={12} />

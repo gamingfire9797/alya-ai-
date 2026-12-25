@@ -228,9 +228,24 @@ export const Storage = {
     try {
       const normalize = (raw: string | null) => {
         if (!raw) return '';
-        const cleaned = raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^['"]+|['"]+$/g, '').trim();
-        const match = cleaned.match(/AIza[0-9A-Za-z_-]{20,}/);
-        return match ? match[0] : cleaned;
+        const cleaned = raw
+          .replace(/[\u200B-\u200D\uFEFF]/g, '')
+          .trim()
+          .replace(/^['"]+|['"]+$/g, '')
+          .trim()
+          .replace(/^(?:export\s+)?(?:GEMINI_API_KEY|GOOGLE_API_KEY|API_KEY)\s*[:=]\s*/i, '')
+          .trim()
+          .replace(/^['"]+|['"]+$/g, '')
+          .replace(/\s+/g, '');
+        if (
+          !cleaned ||
+          cleaned.length < 16 ||
+          /^(MY_GEMINI_API_KEY|YOUR_GEMINI_API_KEY|YOUR_API_KEY|undefined|null)$/i.test(cleaned) ||
+          cleaned.startsWith('__AISTUDIO_')
+        ) {
+          return '';
+        }
+        return cleaned;
       };
       const uid = sanitizeUserId(explicitUserId || this.getActiveUserId());
       if (uid) {
@@ -245,9 +260,22 @@ export const Storage = {
 
   saveApiKey(key: string, explicitUserId?: string) {
     try {
-      const rawClean = (key || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^['"]+|['"]+$/g, '').trim();
-      const match = rawClean.match(/AIza[0-9A-Za-z_-]{20,}/);
-      const clean = match ? match[0] : rawClean;
+      const rawClean = (key || '')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .trim()
+        .replace(/^['"]+|['"]+$/g, '')
+        .trim()
+        .replace(/^(?:export\s+)?(?:GEMINI_API_KEY|GOOGLE_API_KEY|API_KEY)\s*[:=]\s*/i, '')
+        .trim()
+        .replace(/^['"]+|['"]+$/g, '')
+        .replace(/\s+/g, '');
+      const clean =
+        !rawClean ||
+        rawClean.length < 16 ||
+        /^(MY_GEMINI_API_KEY|YOUR_GEMINI_API_KEY|YOUR_API_KEY|undefined|null)$/i.test(rawClean) ||
+        rawClean.startsWith('__AISTUDIO_')
+          ? ''
+          : rawClean;
       const uid = sanitizeUserId(explicitUserId || this.getActiveUserId());
       if (uid) {
         if (clean) {

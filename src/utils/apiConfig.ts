@@ -704,7 +704,7 @@ function buildDiagnosticConnectionError(
       const err: any = new Error(
         `Backend Connection Error (${customFail?.category || 'unreachable'}): Could not reach custom backend URL "${customUrl}" (${
           customFail?.detail || 'CORS or network failure'
-        }). Verify the HTTPS URL in Settings or enter your Gemini API Key (AIza...) in Settings for direct on-device AI.`,
+        }). Verify the HTTPS URL in Settings or enter your Gemini API Key in Settings for direct on-device AI.`,
       );
       err.errorType = 'backend_unreachable';
       err.retryable = false;
@@ -712,7 +712,7 @@ function buildDiagnosticConnectionError(
     }
 
     const err: any = new Error(
-      'Could not connect to the cloud AI backend from this phone. Open Menu → Settings and enter your Gemini API Key (starting with "AIza...") so Alya can connect directly to Google Gemini from your device without needing a backend server.',
+      'Could not connect to the cloud AI backend from this phone. Open Menu → Settings and enter your Gemini API Key from Google AI Studio so Alya can connect directly to Google Gemini from your device without needing a backend server.',
     );
     err.errorType = 'missing_key';
     err.retryable = false;
