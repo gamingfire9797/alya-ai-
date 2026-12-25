@@ -17,6 +17,7 @@ import {
   Laptop,
 } from 'lucide-react';
 import { ScreenType, CompanionCharacter, UserProfile } from '../../types';
+import { AlyaBrandLogo } from '../common/AlyaBrandLogo';
 
 interface MenuDrawerProps {
   isOpen: boolean;
@@ -78,21 +79,9 @@ export const MenuDrawer: React.FC<MenuDrawerProps> = ({
         {/* Header Profile */}
         <div className="p-4 border-b border-white/10 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div
-              className={`relative w-11 h-11 rounded-full p-[2px] shadow-md ${
-                isJarvis
-                  ? 'bg-gradient-to-tr from-amber-500 to-yellow-500 shadow-[0_0_12px_rgba(245,158,11,0.5)]'
-                  : 'bg-gradient-to-tr from-pink-500 to-purple-500 shadow-[0_0_12px_rgba(244,114,182,0.5)]'
-              }`}
-            >
-              <div className="w-full h-full rounded-full bg-[#181124] flex items-center justify-center overflow-hidden">
-                {isJarvis ? (
-                  <span className="text-xl">⚡</span>
-                ) : (
-                  <span className="text-xl">🌸</span>
-                )}
-              </div>
-              <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-[#12101d]" />
+            <div className="relative shrink-0">
+              <AlyaBrandLogo character={character} size={44} />
+              <span className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 border-2 border-[#12101d]" />
             </div>
             <div>
               <div className="flex items-center gap-1">

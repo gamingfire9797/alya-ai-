@@ -18,19 +18,39 @@ import { TimeEngine } from './time';
  *   or the AI Studio preview iframe bridge placeholder (`window.GEMINI_API_KEY`).
  */
 
-function sanitizeClientKey(raw?: string | null): string {
+/**
+ * Extracts and cleans a Google Gemini API key from pasted input (handling quotes,
+ * spaces, newlines, or `GEMINI_API_KEY=...` prefixes often copied on mobile).
+ */
+export function extractClientGeminiKey(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
-  const trimmed = raw.trim().replace(/^['"]+|['"]+$/g, '').trim();
+  const cleaned = raw
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .trim()
+    .replace(/^['"]+|['"]+$/g, '')
+    .trim();
+
   if (
-    !trimmed ||
-    trimmed === 'MY_GEMINI_API_KEY' ||
-    trimmed === 'YOUR_GEMINI_API_KEY' ||
-    trimmed === 'undefined' ||
-    trimmed === 'null'
+    !cleaned ||
+    cleaned === 'MY_GEMINI_API_KEY' ||
+    cleaned === 'YOUR_GEMINI_API_KEY' ||
+    cleaned === 'undefined' ||
+    cleaned === 'null'
   ) {
     return '';
   }
-  return trimmed;
+
+  // Extract an AIza... token even if the user pasted surrounding labels/quotes/env assignment
+  const aizaMatch = cleaned.match(/AIza[0-9A-Za-z_-]{20,}/);
+  if (aizaMatch) {
+    return aizaMatch[0];
+  }
+
+  return cleaned.replace(/\s+/g, '');
+}
+
+function sanitizeClientKey(raw?: string | null): string {
+  return extractClientGeminiKey(raw);
 }
 
 /**
@@ -82,7 +102,7 @@ export function hasUsableClientGeminiKey(explicitKey?: string): boolean {
   if (key === 'GEMINI_API_KEY') {
     return isAiStudioIframeBridgeAvailable();
   }
-  return key.startsWith('AIza') && key.length >= 20;
+  return (key.startsWith('AIza') && key.length >= 20) || (!key.startsWith('AQ.') && key.length >= 28);
 }
 
 function createClientGenAI(apiKey: string): GoogleGenAI {
@@ -277,6 +297,8 @@ async function generateClientContentWithFallback(
     { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
     { model: 'gemini-3.5-flash-lite', thinkingLevel: undefined },
     { model: 'gemini-2.5-flash', thinkingLevel: undefined },
+    { model: 'gemini-2.5-flash-lite', thinkingLevel: undefined },
+    { model: 'gemini-2.0-flash', thinkingLevel: undefined },
   ];
 
   let lastErr: any = null;
@@ -466,6 +488,8 @@ export async function executeDirectChatStream(body: any): Promise<Response> {
         { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
         { model: 'gemini-3.5-flash-lite', thinkingLevel: undefined },
         { model: 'gemini-2.5-flash', thinkingLevel: undefined },
+        { model: 'gemini-2.5-flash-lite', thinkingLevel: undefined },
+        { model: 'gemini-2.0-flash', thinkingLevel: undefined },
       ];
 
       let succeeded = false;
@@ -638,11 +662,19 @@ export async function executeDirectWorkSearch(body: any): Promise<Response> {
 
   try {
     const ai = createClientGenAI(key);
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `You are ${companion === 'jarvis' ? 'Jarvis' : 'Alya'}, acting as an AI Web Browser research engine. User search query: "${query}". Provide a well-structured markdown overview synthesizing the answer with key facts.`,
-      config: { tools: [{ googleSearch: {} }] },
-    });
+    let response: any = null;
+    for (const searchModel of ['gemini-4-hydrogen', 'gemini-2.5-flash']) {
+      try {
+        response = await ai.models.generateContent({
+          model: searchModel,
+          contents: `You are ${companion === 'jarvis' ? 'Jarvis' : 'Alya'}, acting as an AI Web Browser research engine. User search query: "${query}". Provide a well-structured markdown overview synthesizing the answer with key facts.`,
+          config: { tools: [{ googleSearch: {} }] },
+        });
+        if (response?.text) break;
+      } catch (innerErr: any) {
+        if (classifyGeminiProviderError(innerErr).errorType === 'invalid_key') throw innerErr;
+      }
+    }
     const overview = response?.text || `Search results for "${query}".`;
     const chunks = (response?.candidates?.[0] as any)?.groundingMetadata?.groundingChunks || [];
     const sources = chunks

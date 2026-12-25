@@ -1,19 +1,45 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
   <defs>
-    <radialGradient id="bg" cx="50%" cy="40%" r="70%">
-      <stop offset="0%" stop-color="#280b3a" />
-      <stop offset="60%" stop-color="#11041d" />
-      <stop offset="100%" stop-color="#05010a" />
+    <radialGradient id="bg192" cx="50%" cy="32%" r="72%">
+      <stop offset="0%" stop-color="#35104F" />
+      <stop offset="58%" stop-color="#140621" />
+      <stop offset="100%" stop-color="#05010B" />
     </radialGradient>
-    <linearGradient id="ring" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#ff269f" />
-      <stop offset="50%" stop-color="#c026d3" />
-      <stop offset="100%" stop-color="#7e22ce" />
+    <linearGradient id="ring192" x1="16" y1="16" x2="176" y2="176" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FF3B9A" />
+      <stop offset="52%" stop-color="#D946EF" />
+      <stop offset="100%" stop-color="#7C3AED" />
+    </linearGradient>
+    <linearGradient id="crest192" x1="56" y1="42" x2="136" y2="148" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="58%" stop-color="#FBCFE8" />
+      <stop offset="100%" stop-color="#F472B6" />
+    </linearGradient>
+    <linearGradient id="orbit192" x1="36" y1="120" x2="154" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" />
+      <stop offset="50%" stop-color="#FF3B9A" />
+      <stop offset="100%" stop-color="#C084FC" />
     </linearGradient>
   </defs>
-  <rect width="192" height="192" rx="44" fill="url(#bg)" />
-  <rect x="8" y="8" width="176" height="176" rx="38" fill="none" stroke="url(#ring)" stroke-width="4" opacity="0.85" />
-  <circle cx="96" cy="96" r="52" fill="url(#ring)" opacity="0.22" />
-  <path d="M96 42 C104 76 116 88 150 96 C116 104 104 116 96 150 C88 116 76 104 42 96 C76 88 88 76 96 42 Z" fill="#ffffff" />
-  <circle cx="80" cy="78" r="6" fill="#ff94c9" />
+
+  <rect width="192" height="192" rx="46" fill="url(#bg192)" />
+  <rect x="6" y="6" width="180" height="180" rx="41" fill="none" stroke="url(#ring192)" stroke-width="3.5" stroke-opacity="0.88" />
+  <path d="M56 12 H136" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2" stroke-linecap="round" />
+
+  <circle cx="96" cy="96" r="64" fill="url(#ring192)" fill-opacity="0.14" />
+  <circle cx="96" cy="96" r="62" fill="none" stroke="url(#ring192)" stroke-width="2.2" stroke-opacity="0.45" stroke-dasharray="60 12 10 12" />
+  <circle cx="96" cy="96" r="48" fill="none" stroke="#F472B6" stroke-width="1.6" stroke-opacity="0.3" />
+
+  <g stroke="#F9A8D4" stroke-opacity="0.58" stroke-width="2.5" stroke-linecap="round">
+    <line x1="96" y1="24" x2="96" y2="32" />
+    <line x1="96" y1="160" x2="96" y2="168" />
+    <line x1="24" y1="96" x2="32" y2="96" />
+    <line x1="160" y1="96" x2="168" y2="96" />
+  </g>
+
+  <path d="M42 115 C61 141, 127 141, 150 76" fill="none" stroke="url(#orbit192)" stroke-width="4.2" stroke-linecap="round" stroke-opacity="0.92" />
+  <path d="M96 43 L127 132 L111.5 132 L96 86 L80.5 132 L65 132 Z" fill="url(#crest192)" />
+  <path d="M96 34 C99.5 49.5 103.5 53.5 119 57 C103.5 60.5 99.5 64.5 96 80 C92.5 64.5 88.5 60.5 73 57 C88.5 53.5 92.5 49.5 96 34 Z" fill="#FFFFFF" />
+  <path d="M83 108 L96 100.5 L109 108 L96 115.5 Z" fill="#38BDF8" />
+  <circle cx="144" cy="56" r="5.5" fill="#38BDF8" />
 </svg>

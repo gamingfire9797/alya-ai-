@@ -13,7 +13,10 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { CompanionCharacter } from '../../types';
-import { apiFetch } from '../../utils/apiConfig';
+import { apiFetch, clearUnreachableOriginsCache } from '../../utils/apiConfig';
+import { extractClientGeminiKey } from '../../utils/clientGeminiEngine';
+import { Storage } from '../../utils/storage';
+import { AlyaBrandLogo } from '../common/AlyaBrandLogo';
 
 interface ApiKeySetupScreenProps {
   currentCompanion: CompanionCharacter;
@@ -43,7 +46,10 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
   const isJarvis = currentCompanion === 'jarvis';
 
   const handleTestKey = async () => {
-    const keyToTest = apiKey.trim();
+    const keyToTest = extractClientGeminiKey(apiKey);
+    if (keyToTest && keyToTest !== apiKey) {
+      setApiKey(keyToTest);
+    }
     if (!keyToTest && !hasServerKey) {
       setTestResult({
         status: 'error',
@@ -63,9 +69,13 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
       });
       const data = await res.json();
       if (data.valid) {
+        if (keyToTest) {
+          Storage.saveApiKey(keyToTest);
+          clearUnreachableOriginsCache();
+        }
         setTestResult({
           status: 'success',
-          message: data.message || 'Connected successfully to Gemini API! Neural intelligence verified.',
+          message: data.message || 'Connected successfully to Gemini API and saved on device!',
         });
       } else {
         if (data.errorType === 'quota') {
@@ -91,13 +101,17 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
   };
 
   const handleSaveAndConnect = async () => {
-    const trimmed = apiKey.trim();
+    const trimmed = extractClientGeminiKey(apiKey);
     if (!trimmed && !hasServerKey) {
       setTestResult({
         status: 'error',
         message: 'Please enter a Gemini API key to continue.',
       });
       return;
+    }
+    if (trimmed) {
+      Storage.saveApiKey(trimmed);
+      clearUnreachableOriginsCache();
     }
     onSaveKeyAndProceed(trimmed);
   };
@@ -131,22 +145,11 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
                 <ArrowLeft size={14} />
               </button>
             )}
-            <div
-              className={`w-7 h-7 rounded-full p-[1.5px] ${
-                isJarvis
-                  ? 'bg-gradient-to-tr from-amber-500 to-yellow-500'
-                  : 'bg-gradient-to-tr from-pink-500 to-purple-500'
-              }`}
-            >
-              <div className="w-full h-full rounded-full bg-[#120a1f] flex items-center justify-center font-bold text-xs">
-                {isJarvis ? '⚡' : '🌸'}
-              </div>
-            </div>
-            <div>
-              <h1 className="text-sm font-bold font-comfortaa text-white tracking-wide">
-                {isJarvis ? 'Jarvis' : 'Alya'} AI
-              </h1>
-            </div>
+            <AlyaBrandLogo
+              character={currentCompanion}
+              size={30}
+              showWordmark={true}
+            />
           </div>
           <span className="px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-[11px] font-mono text-slate-400">
             Step 4 of 5

@@ -28,11 +28,12 @@ import {
 } from './utils/commandRouter';
 import { AndroidBridgeService, AndroidAppDefinition } from './utils/androidBridge';
 import { backgroundCompanionService } from './utils/backgroundService';
-import { apiFetch } from './utils/apiConfig';
+import { apiFetch, clearUnreachableOriginsCache } from './utils/apiConfig';
 import {
   signOutFirebaseIdentity,
   deleteFirebaseCurrentUser,
 } from './utils/authService';
+import { AlyaBrandLogo } from './components/common/AlyaBrandLogo';
 
 // Components
 import { AnimatedCompanionBackground } from './components/character/AnimatedCompanionBackground';
@@ -98,8 +99,14 @@ export default function App() {
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [hasServerKey, setHasServerKey] = useState(true);
   const [userApiKey, setUserApiKey] = useState<string>(() => Storage.loadApiKey(currentUser?.id));
+  const [settingsFocusSection, setSettingsFocusSection] = useState<'api_key' | null>(null);
   const [showStudioModal, setShowStudioModal] = useState(false);
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
+
+  const openApiKeySettings = useCallback(() => {
+    setSettingsFocusSection('api_key');
+    setCurrentScreen('settings');
+  }, []);
 
   // Auto Features State (Auto Mic, Auto Listen, Auto Reply, Auto TTS, Auto Retry, Smart Interruption, Conversation Continuation)
   const [autoFeatures, setAutoFeatures] = useState<AutoFeaturesSettings>(() => {
@@ -1166,6 +1173,9 @@ export default function App() {
         }
       }
 
+      const effectiveUserApiKey =
+        (userApiKey || Storage.loadApiKey(requestUserId || undefined) || '').trim() || undefined;
+
       // Try fast streaming response first for sub-second perceived voice latency
       try {
         const streamRes = await apiFetch('/api/chat/stream', {
@@ -1183,7 +1193,7 @@ export default function App() {
             character,
             userName: currentUser?.displayName || settings.userName || 'Friend',
             memories: memoryTexts,
-            userApiKey: userApiKey || undefined,
+            userApiKey: effectiveUserApiKey,
             timeContext,
             languageMode: effectiveLanguageMode,
           }),
@@ -1387,7 +1397,7 @@ export default function App() {
           character,
           userName: currentUser?.displayName || settings.userName || 'Friend',
           memories: memoryTexts,
-          userApiKey: userApiKey || undefined,
+          userApiKey: effectiveUserApiKey,
           requestId: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           timeContext,
           languageMode: effectiveLanguageMode,
@@ -1697,7 +1707,7 @@ export default function App() {
               : detectedLang,
           character,
           searchContext: lastSearchContext || undefined,
-          userApiKey: userApiKey || undefined,
+          userApiKey: (userApiKey || Storage.loadApiKey(currentUser?.id) || '').trim() || undefined,
         }),
       });
       const data = await res.json();
@@ -2099,7 +2109,7 @@ export default function App() {
             onOpenStudio={() => setShowStudioModal(true)}
             onOpenMemory={() => setCurrentScreen('memory')}
             onOpenBackgrounds={() => setCurrentScreen('backgrounds')}
-            onOpenSettings={() => setCurrentScreen('settings')}
+            onOpenSettings={openApiKeySettings}
             onOpenProfile={() => setShowEditProfileModal(true)}
             onOpenTools={() => setCurrentScreen('phone_control')}
             onOpenPersonality={() => setShowStudioModal(true)}
@@ -2159,7 +2169,7 @@ export default function App() {
             micErrorMessage={micErrorMessage}
             onClearMicError={() => setMicErrorMessage(null)}
             userName={activeDisplayName}
-            onOpenSettings={() => setCurrentScreen('settings')}
+            onOpenSettings={openApiKeySettings}
           />
         );
 
@@ -2287,13 +2297,17 @@ export default function App() {
             hasGeminiKey={hasServerKey}
             userApiKey={userApiKey}
             onSaveApiKey={(key) => {
-              setUserApiKey(key);
-              Storage.saveApiKey(key);
+              Storage.saveApiKey(key, currentUser?.id);
+              const savedClean = Storage.loadApiKey(currentUser?.id);
+              setUserApiKey(savedClean);
+              clearUnreachableOriginsCache();
             }}
             onRemoveApiKey={() => {
+              Storage.removeApiKey(currentUser?.id);
               setUserApiKey('');
-              Storage.removeApiKey();
             }}
+            focusSection={settingsFocusSection}
+            onClearFocusSection={() => setSettingsFocusSection(null)}
             currentUser={currentUser}
             sessionToken={sessionToken}
             onUpdateProfile={handleUpdateProfile}
@@ -2374,10 +2388,8 @@ export default function App() {
       case 'about':
         return (
           <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center select-none">
-            <div className="w-20 h-20 rounded-2xl bg-gradient-to-tr from-pink-500/20 via-purple-500/30 to-amber-500/20 border border-white/20 flex items-center justify-center mb-4 shadow-xl backdrop-blur-md">
-              <span className="text-3xl font-bold bg-gradient-to-r from-pink-400 via-rose-300 to-amber-300 bg-clip-text text-transparent">
-                {character === 'jarvis' ? 'J' : 'A'}
-              </span>
+            <div className="mb-4">
+              <AlyaBrandLogo character={character} size={78} />
             </div>
             <h2 className="text-2xl font-bold text-white mb-1">
               {character === 'jarvis' ? 'Jarvis AI Core v4.0' : 'Alya AI Companion v4.0'}

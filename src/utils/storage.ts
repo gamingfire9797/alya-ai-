@@ -226,12 +226,18 @@ export const Storage = {
 
   loadApiKey(explicitUserId?: string): string {
     try {
+      const normalize = (raw: string | null) => {
+        if (!raw) return '';
+        const cleaned = raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^['"]+|['"]+$/g, '').trim();
+        const match = cleaned.match(/AIza[0-9A-Za-z_-]{20,}/);
+        return match ? match[0] : cleaned;
+      };
       const uid = sanitizeUserId(explicitUserId || this.getActiveUserId());
       if (uid) {
-        const scopedKey = localStorage.getItem(getUserKey(uid, 'gemini_api_key'));
+        const scopedKey = normalize(localStorage.getItem(getUserKey(uid, 'gemini_api_key')));
         if (scopedKey) return scopedKey;
       }
-      return localStorage.getItem(GLOBAL_KEYS.API_KEY_GLOBAL) || '';
+      return normalize(localStorage.getItem(GLOBAL_KEYS.API_KEY_GLOBAL));
     } catch {
       return '';
     }
@@ -239,17 +245,21 @@ export const Storage = {
 
   saveApiKey(key: string, explicitUserId?: string) {
     try {
-      const clean = (key || '').trim();
+      const rawClean = (key || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^['"]+|['"]+$/g, '').trim();
+      const match = rawClean.match(/AIza[0-9A-Za-z_-]{20,}/);
+      const clean = match ? match[0] : rawClean;
       const uid = sanitizeUserId(explicitUserId || this.getActiveUserId());
       if (uid) {
         if (clean) {
           localStorage.setItem(getUserKey(uid, 'gemini_api_key'), clean);
+          localStorage.setItem(getUserKey(uid, 'key_setup_done'), 'true');
         } else {
           localStorage.removeItem(getUserKey(uid, 'gemini_api_key'));
         }
       }
       if (clean) {
         localStorage.setItem(GLOBAL_KEYS.API_KEY_GLOBAL, clean);
+        localStorage.setItem(GLOBAL_KEYS.KEY_SETUP_DONE, 'true');
       } else {
         localStorage.removeItem(GLOBAL_KEYS.API_KEY_GLOBAL);
       }

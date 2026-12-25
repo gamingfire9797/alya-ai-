@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, CheckCircle2 } from 'lucide-react';
 import { CompanionCharacter } from '../../types';
 import { HolographicAvatar } from '../character/HolographicAvatar';
+import { AlyaBrandLogo } from '../common/AlyaBrandLogo';
 
 interface SplashScreenProps {
   currentCompanion: CompanionCharacter;
@@ -43,18 +44,14 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
 
       <div className="relative z-10 flex items-center justify-between pt-1 shrink-0 gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <div
-            className={`w-2 h-2 rounded-full animate-ping shrink-0 ${
-              isJarvis ? 'bg-amber-400' : 'bg-pink-400'
-            }`}
-          />
+          <AlyaBrandLogo character={selected} size={28} />
           <span className="text-[11px] uppercase tracking-widest text-slate-400 font-mono truncate">
-            Alya AI • Neural Core v3.8
+            Alya AI • Neural Core v4.0
           </span>
         </div>
         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full glass-panel border border-white/10 text-[10px] sm:text-[11px] text-emerald-400 shrink-0">
           <CheckCircle2 size={11} />
-          <span>{hasGeminiKey ? 'Gemini 3.8 Active' : 'Offline Engine'}</span>
+          <span>{hasGeminiKey ? 'Gemini 4 Active' : 'Offline Engine'}</span>
         </div>
       </div>
 
@@ -125,7 +122,7 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({
           <ArrowRight size={17} />
         </button>
         <span className="text-[10px] sm:text-[11px] text-slate-500 font-mono tracking-wider">
-          Voice Engine • Hands-Free Auto • Gemini 3.8 Flash
+          Voice Engine • Hands-Free Auto • Gemini 4 Hydrogen
         </span>
       </div>
     </div>

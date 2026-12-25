@@ -17,9 +17,8 @@ import {
   Shield,
   UserCheck,
   Sparkles,
-  Copy,
-  Check,
-  RefreshCw,
+  Eye,
+  EyeOff,
 } from 'lucide-react';
 import {
   CompanionCharacter,
@@ -29,6 +28,7 @@ import {
   ChatMessage,
 } from '../../types';
 import { HolographicAvatar } from '../character/HolographicAvatar';
+import { AlyaBrandLogo } from '../common/AlyaBrandLogo';
 import { UserProfileCard } from '../profile/UserProfileCard';
 import { PersonalPreferencesForm } from '../profile/PersonalPreferencesModal';
 import {
@@ -92,16 +92,19 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
   // Login & Password Reset form state
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [showPasswordReset, setShowPasswordReset] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [resetNewPassword, setResetNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
   const [resetStatusMsg, setResetStatusMsg] = useState<string | null>(null);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
 
   // Registration / Profile setup state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [showRegisterPassword, setShowRegisterPassword] = useState(false);
   const [email, setEmail] = useState('');
   const [nickname, setNickname] = useState('');
   const [isCheckingUsername, setIsCheckingUsername] = useState(false);
@@ -655,9 +658,12 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
               <span>Back to App</span>
             </button>
           ) : (
-            <span className="flex items-center gap-1 text-[11px] font-bold text-pink-400">
-              <span>ALYA AI • MULTI-USER</span>
-            </span>
+            <AlyaBrandLogo
+              character={selectedCompanion}
+              size={30}
+              showWordmark={true}
+              subtitle="Personal AI Companion"
+            />
           )}
           {!showQuickIntro && flowMode !== 'login' && (
             <span className="px-2.5 py-0.5 rounded-full bg-white/5 border border-white/10 text-[11px]">
@@ -758,167 +764,189 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
       ) : flowMode === 'login' ? (
         /* EXISTING ACCOUNT SIGN-IN VIEW */
         <div className="relative z-10 w-full max-w-md mx-auto flex-1 flex flex-col justify-center my-3 space-y-4 animate-fadeIn">
-          <div className="text-center space-y-1">
-            <div className="inline-flex p-2.5 rounded-2xl bg-white/5 border border-white/10 mb-1">
-              <LogIn size={22} className={isJarvis ? 'text-amber-400' : 'text-pink-400'} />
+          <div className="p-5 rounded-3xl bg-white/[0.04] backdrop-blur-xl border border-white/10 shadow-[0_14px_40px_rgba(0,0,0,0.45)] space-y-4">
+            <div className="text-center space-y-1.5">
+              <div className="inline-flex justify-center mb-1">
+                <AlyaBrandLogo character={selectedCompanion} size={48} />
+              </div>
+              <h2 className="text-2xl font-bold font-comfortaa text-white">Sign In to Your Account</h2>
+              <p className="text-xs text-slate-400 font-quicksand">
+                Restore your personal profile, saved memories, and conversation history.
+              </p>
             </div>
-            <h2 className="text-2xl font-bold font-comfortaa text-white">Sign In to Your Account</h2>
-            <p className="text-xs text-slate-400 font-quicksand">
-              Restore your personal profile, saved memories, and conversation history.
-            </p>
-          </div>
 
-          {isUpgradingFromGuest && (
-            <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-purple-500/10 border border-purple-500/30 cursor-pointer text-left">
-              <input
-                type="checkbox"
-                checked={confirmMigrateGuest}
-                onChange={(e) => setConfirmMigrateGuest(e.target.checked)}
-                className="mt-0.5 accent-pink-500 w-4 h-4"
-              />
-              <div className="text-[11px] text-slate-200 leading-relaxed">
-                <strong className="text-pink-300">Migrate Guest Data:</strong> Copy my current Guest session&apos;s chat history and memories ({existingGuestUser?.displayName}) into this account upon sign-in.
-              </div>
-            </label>
-          )}
-
-          {resetStatusMsg && (
-            <div className="p-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
-              <CheckCircle2 size={15} className="shrink-0" />
-              <span>{resetStatusMsg}</span>
-            </div>
-          )}
-
-          {showPasswordReset ? (
-            <form onSubmit={handlePasswordReset} className="space-y-3 p-3.5 rounded-2xl bg-white/5 border border-white/10">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-pink-300">Reset Account Password</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowPasswordReset(false);
-                    setSubmitError(null);
-                  }}
-                  className="text-[11px] text-slate-400 hover:text-white underline"
-                >
-                  Back to Sign In
-                </button>
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-300">Username or Email</label>
+            {isUpgradingFromGuest && (
+              <label className="flex items-start gap-2.5 p-3 rounded-2xl bg-purple-500/10 border border-purple-500/30 cursor-pointer text-left">
                 <input
-                  type="text"
-                  value={loginIdentifier}
-                  onChange={(e) => setLoginIdentifier(e.target.value)}
-                  placeholder="Enter your username"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/15 text-xs text-white"
+                  type="checkbox"
+                  checked={confirmMigrateGuest}
+                  onChange={(e) => setConfirmMigrateGuest(e.target.checked)}
+                  className="mt-0.5 accent-pink-500 w-4 h-4"
                 />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-300">
-                  Registered Email (if set on account)
-                </label>
-                <input
-                  type="email"
-                  value={resetEmail}
-                  onChange={(e) => setResetEmail(e.target.value)}
-                  placeholder="you@example.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/15 text-xs text-white"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-300">
-                  New Password (min 6 characters)
-                </label>
-                <input
-                  type="password"
-                  value={resetNewPassword}
-                  onChange={(e) => setResetNewPassword(e.target.value)}
-                  placeholder="Enter new password"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/15 text-xs text-white"
-                />
-              </div>
-              {submitError && (
-                <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                  <AlertCircle size={14} className="shrink-0" />
-                  <span>{submitError}</span>
+                <div className="text-[11px] text-slate-200 leading-relaxed">
+                  <strong className="text-pink-300">Migrate Guest Data:</strong> Copy my current Guest session&apos;s chat history and memories ({existingGuestUser?.displayName}) into this account upon sign-in.
                 </div>
-              )}
-              <button
-                type="submit"
-                disabled={!loginIdentifier.trim() || resetNewPassword.trim().length < 6 || isResettingPassword}
-                className="w-full py-2.5 px-4 rounded-xl bg-pink-500 hover:bg-pink-400 text-white font-bold text-xs disabled:opacity-40"
-              >
-                {isResettingPassword ? 'Resetting Password...' : 'Save New Password'}
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleAccountLogin} className="space-y-3">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-slate-300">Email or Username</label>
-                <input
-                  type="text"
-                  value={loginIdentifier}
-                  onChange={(e) => setLoginIdentifier(e.target.value)}
-                  placeholder="you@example.com or your_username"
-                  autoFocus
-                  className="w-full px-4 py-3 rounded-2xl bg-white/5 border border-white/15 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-pink-500/70"
-                />
-              </div>
+              </label>
+            )}
 
-              <div className="space-y-1">
+            {resetStatusMsg && (
+              <div className="p-3 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                <CheckCircle2 size={15} className="shrink-0" />
+                <span>{resetStatusMsg}</span>
+              </div>
+            )}
+
+            {showPasswordReset ? (
+              <form onSubmit={handlePasswordReset} className="space-y-3 p-3.5 rounded-2xl bg-black/30 border border-white/10">
                 <div className="flex items-center justify-between">
-                  <label className="text-xs font-semibold text-slate-300">Password</label>
+                  <span className="text-xs font-bold text-pink-300">Reset Account Password</span>
                   <button
                     type="button"
                     onClick={() => {
-                      setShowPasswordReset(true);
+                      setShowPasswordReset(false);
                       setSubmitError(null);
                     }}
-                    className="text-[11px] text-pink-300 hover:text-pink-200 underline"
+                    className="text-[11px] text-slate-400 hover:text-white underline"
                   >
-                    Forgot / Reset Password?
+                    Back to Sign In
                   </button>
                 </div>
-                <input
-                  type="password"
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder="Enter your account password"
-                  className="w-full px-4 py-3 rounded-2xl bg-white/5 border border-white/15 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-pink-500/70"
-                />
-              </div>
-
-              {submitError && (
-                <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                  <AlertCircle size={15} className="shrink-0" />
-                  <span>{submitError}</span>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-300">Username or Email</label>
+                  <input
+                    type="text"
+                    value={loginIdentifier}
+                    onChange={(e) => setLoginIdentifier(e.target.value)}
+                    placeholder="Enter your username"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-black/45 border border-white/15 text-xs text-white focus:outline-none focus:border-pink-500/70"
+                  />
                 </div>
-              )}
-
-              <button
-                type="submit"
-                disabled={!loginIdentifier.trim() || isLoggingIn}
-                className={`w-full py-3.5 px-6 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition-all shadow-xl active:scale-95 disabled:opacity-40 ${
-                  isJarvis
-                    ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-slate-950'
-                    : 'bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 text-white'
-                }`}
-              >
-                {isLoggingIn ? (
-                  <>
-                    <Loader2 size={16} className="animate-spin" />
-                    <span>Signing In...</span>
-                  </>
-                ) : (
-                  <>
-                    <LogIn size={16} />
-                    <span>Sign In & Restore Data</span>
-                  </>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-300">
+                    Registered Email (if set on account)
+                  </label>
+                  <input
+                    type="email"
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-black/45 border border-white/15 text-xs text-white focus:outline-none focus:border-pink-500/70"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-300">
+                    New Password (min 6 characters)
+                  </label>
+                  <div className="relative flex items-center">
+                    <input
+                      type={showResetPassword ? 'text' : 'password'}
+                      value={resetNewPassword}
+                      onChange={(e) => setResetNewPassword(e.target.value)}
+                      placeholder="Enter new password"
+                      className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-black/45 border border-white/15 text-xs text-white focus:outline-none focus:border-pink-500/70"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowResetPassword(!showResetPassword)}
+                      className="absolute right-3 text-slate-400 hover:text-white transition-colors"
+                      aria-label={showResetPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showResetPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                </div>
+                {submitError && (
+                  <div className="p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                    <AlertCircle size={14} className="shrink-0" />
+                    <span>{submitError}</span>
+                  </div>
                 )}
-              </button>
-            </form>
-          )}
+                <button
+                  type="submit"
+                  disabled={!loginIdentifier.trim() || resetNewPassword.trim().length < 6 || isResettingPassword}
+                  className="w-full py-2.5 px-4 rounded-xl bg-pink-500 hover:bg-pink-400 text-white font-bold text-xs disabled:opacity-40 transition-colors"
+                >
+                  {isResettingPassword ? 'Resetting Password...' : 'Save New Password'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleAccountLogin} className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-slate-300">Email or Username</label>
+                  <input
+                    type="text"
+                    value={loginIdentifier}
+                    onChange={(e) => setLoginIdentifier(e.target.value)}
+                    placeholder="you@example.com or your_username"
+                    autoFocus
+                    className="w-full px-4 py-3 rounded-2xl bg-black/40 border border-white/15 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-pink-500/70 transition-colors"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-semibold text-slate-300">Password</label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPasswordReset(true);
+                        setSubmitError(null);
+                      }}
+                      className="text-[11px] text-pink-300 hover:text-pink-200 underline"
+                    >
+                      Forgot / Reset Password?
+                    </button>
+                  </div>
+                  <div className="relative flex items-center">
+                    <input
+                      type={showLoginPassword ? 'text' : 'password'}
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="Enter your account password"
+                      className="w-full pl-4 pr-10 py-3 rounded-2xl bg-black/40 border border-white/15 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-pink-500/70 transition-colors"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowLoginPassword(!showLoginPassword)}
+                      className="absolute right-3.5 text-slate-400 hover:text-white transition-colors"
+                      aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                    >
+                      {showLoginPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                </div>
+
+                {submitError && (
+                  <div className="p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                    <AlertCircle size={15} className="shrink-0" />
+                    <span>{submitError}</span>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={!loginIdentifier.trim() || isLoggingIn}
+                  className={`w-full py-3.5 px-6 rounded-2xl font-bold text-sm flex items-center justify-center gap-2 transition-all shadow-xl active:scale-95 disabled:opacity-40 ${
+                    isJarvis
+                      ? 'bg-gradient-to-r from-amber-500 to-yellow-500 text-slate-950'
+                      : 'bg-gradient-to-r from-pink-500 via-rose-500 to-purple-600 text-white'
+                  }`}
+                >
+                  {isLoggingIn ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" />
+                      <span>Signing In...</span>
+                    </>
+                  ) : (
+                    <>
+                      <LogIn size={16} />
+                      <span>Sign In & Restore Data</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+          </div>
         </div>
       ) : (
         <div className="relative z-10 w-full max-w-md mx-auto flex-1 flex flex-col justify-center my-2">
@@ -1226,13 +1254,23 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
                         <Lock size={12} />
                         <span>Account Password (min 6 characters)</span>
                       </label>
-                      <input
-                        type="password"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Create a password to sign back in anytime"
-                        className="w-full px-3.5 py-2.5 rounded-2xl bg-white/5 border border-white/15 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-pink-500/70"
-                      />
+                      <div className="relative flex items-center">
+                        <input
+                          type={showRegisterPassword ? 'text' : 'password'}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Create a password to sign back in anytime"
+                          className="w-full pl-3.5 pr-10 py-2.5 rounded-2xl bg-white/5 border border-white/15 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-pink-500/70"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowRegisterPassword(!showRegisterPassword)}
+                          className="absolute right-3 text-slate-400 hover:text-white transition-colors"
+                          aria-label={showRegisterPassword ? 'Hide password' : 'Show password'}
+                        >
+                          {showRegisterPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                        </button>
+                      </div>
                     </div>
                   </>
                 )}

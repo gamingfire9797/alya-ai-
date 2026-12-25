@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Volume2,
   Shield,
@@ -41,7 +41,12 @@ import { usePWAInstall } from '../../utils/usePWAInstall';
 import { Storage } from '../../utils/storage';
 import { tryFirebaseUpdatePassword } from '../../utils/authService';
 import {
+  extractClientGeminiKey,
+  hasUsableClientGeminiKey,
+} from '../../utils/clientGeminiEngine';
+import {
   apiFetch,
+  clearUnreachableOriginsCache,
   getApiBaseUrl,
   getCustomApiBaseUrl,
   setCustomApiBaseUrl,
@@ -76,6 +81,8 @@ interface SettingsScreenProps {
   onOpenGuide?: () => void;
   onOpenAutoFeatures?: () => void;
   onRequestLocationPermission?: () => void;
+  focusSection?: 'api_key' | null;
+  onClearFocusSection?: () => void;
 }
 
 export const SettingsScreen: React.FC<SettingsScreenProps> = ({
@@ -100,6 +107,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   onOpenGuide,
   onOpenAutoFeatures,
   onRequestLocationPermission,
+  focusSection = null,
+  onClearFocusSection,
 }) => {
   const [keyInput, setKeyInput] = useState(userApiKey);
   const [showKey, setShowKey] = useState(false);
@@ -108,6 +117,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     status: 'idle',
     message: '',
   });
+  const [highlightApiKeyCard, setHighlightApiKeyCard] = useState(false);
+  const apiKeyCardRef = useRef<HTMLDivElement | null>(null);
+  const apiKeyInputRef = useRef<HTMLInputElement | null>(null);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
   const [isPreferencesModalOpen, setIsPreferencesModalOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<
@@ -130,12 +142,51 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const isNativeContainer = isPackagedNativeOrigin();
   const activeBackendOrigin = getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : '');
 
+  useEffect(() => {
+    setKeyInput(userApiKey || '');
+  }, [userApiKey]);
+
+  useEffect(() => {
+    if (focusSection === 'api_key' && apiKeyCardRef.current) {
+      const scrollTimer = setTimeout(() => {
+        apiKeyCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setHighlightApiKeyCard(true);
+        setShowKey(true);
+        setTimeout(() => apiKeyInputRef.current?.focus(), 250);
+      }, 80);
+      const clearHighlightTimer = setTimeout(() => {
+        setHighlightApiKeyCard(false);
+        onClearFocusSection?.();
+      }, 3200);
+      return () => {
+        clearTimeout(scrollTimer);
+        clearTimeout(clearHighlightTimer);
+      };
+    }
+  }, [focusSection, onClearFocusSection]);
+
   // Time & Timezone data
   const timeContext = TimeEngine.getFullContext();
   const hasDeniedLocation = PermissionManager.hasUserDeniedLocation();
 
+  const persistCleanApiKey = (rawVal: string, successMsg?: string): string => {
+    const cleaned = extractClientGeminiKey(rawVal);
+    setKeyInput(cleaned);
+    if (cleaned && onSaveApiKey) {
+      onSaveApiKey(cleaned);
+      clearUnreachableOriginsCache();
+      if (successMsg) {
+        setTestResult({ status: 'success', message: successMsg });
+      }
+    }
+    return cleaned;
+  };
+
   const handleTestKey = async () => {
-    const keyToTest = keyInput.trim();
+    const keyToTest = extractClientGeminiKey(keyInput);
+    if (keyToTest && keyToTest !== keyInput) {
+      setKeyInput(keyToTest);
+    }
     setIsTesting(true);
     setTestResult({ status: 'idle', message: '' });
     try {
@@ -146,7 +197,11 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       });
       const data = await res.json();
       if (data.valid) {
-        setTestResult({ status: 'success', message: 'API key is valid and connected!' });
+        if (keyToTest) {
+          persistCleanApiKey(keyToTest, 'API key verified and saved to your device!');
+        } else {
+          setTestResult({ status: 'success', message: 'API key is valid and connected!' });
+        }
       } else {
         setTestResult({ status: 'error', message: data.message || 'Key validation failed.' });
       }
@@ -158,10 +213,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   };
 
   const handleSaveKey = () => {
-    if (onSaveApiKey) {
-      onSaveApiKey(keyInput.trim());
-      setTestResult({ status: 'success', message: 'API key updated in device storage.' });
+    const cleaned = extractClientGeminiKey(keyInput);
+    if (!cleaned) {
+      setTestResult({ status: 'error', message: 'Please enter a valid Gemini API key (starting with "AIza...").' });
+      return;
     }
+    persistCleanApiKey(cleaned, 'API key saved in device storage and ready to use!');
   };
 
   const handleRemoveKey = () => {
@@ -865,7 +922,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
         )}
 
         {/* API Configuration */}
-        <div className="glass-card rounded-2xl p-3 border border-pink-500/25 space-y-2.5">
+        <div
+          ref={apiKeyCardRef}
+          className={`glass-card rounded-2xl p-3 border space-y-2.5 transition-all duration-300 ${
+            highlightApiKeyCard
+              ? 'border-pink-400 ring-2 ring-pink-400/60 shadow-[0_0_24px_rgba(244,114,182,0.35)]'
+              : 'border-pink-500/25'
+          }`}
+        >
           <div className="flex items-center justify-between text-xs font-bold text-pink-300">
             <div className="flex items-center gap-2">
               <Key size={14} />
@@ -873,22 +937,46 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
             <span
               className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${
-                userApiKey || hasGeminiKey
+                hasUsableClientGeminiKey(userApiKey)
+                  ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/30'
+                  : hasGeminiKey
                   ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/30'
                   : 'bg-amber-950/40 text-amber-300 border-amber-500/30'
               }`}
             >
-              {userApiKey ? 'User Key Active' : hasGeminiKey ? 'Server Key Active' : 'Fallback Engine'}
+              {hasUsableClientGeminiKey(userApiKey)
+                ? 'User Key Saved'
+                : hasGeminiKey
+                ? 'Server Key Active'
+                : 'Key Needed'}
             </span>
           </div>
 
           <div className="space-y-1.5 pt-0.5">
             <div className="relative flex items-center">
               <input
+                ref={apiKeyInputRef}
                 type={showKey ? 'text' : 'password'}
                 value={keyInput}
-                onChange={(e) => setKeyInput(e.target.value)}
-                placeholder="Enter your Gemini API key (AIza...)"
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  const extracted = extractClientGeminiKey(raw);
+                  setKeyInput(raw);
+                  if (extracted.startsWith('AIza') && extracted.length >= 30 && extracted !== userApiKey) {
+                    persistCleanApiKey(extracted, 'Gemini API key detected and saved automatically!');
+                  }
+                }}
+                onBlur={() => {
+                  const extracted = extractClientGeminiKey(keyInput);
+                  if (
+                    extracted &&
+                    hasUsableClientGeminiKey(extracted) &&
+                    extracted !== userApiKey
+                  ) {
+                    persistCleanApiKey(extracted, 'Gemini API key saved on device!');
+                  }
+                }}
+                placeholder="Paste your Gemini API key (AIza...)"
                 className="w-full pl-3 pr-9 py-2 rounded-xl bg-black/60 border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:ring-1 focus:ring-pink-500 font-mono"
               />
               <button
@@ -927,11 +1015,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               <button
                 type="button"
                 onClick={handleSaveKey}
-                disabled={!keyInput.trim() || keyInput === userApiKey}
+                disabled={!extractClientGeminiKey(keyInput)}
                 className="flex-1 py-1.5 px-3 rounded-xl bg-pink-600 hover:bg-pink-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all shadow-md"
               >
                 <Check size={12} />
-                <span>Save Key</span>
+                <span>
+                  {userApiKey && extractClientGeminiKey(keyInput) === userApiKey ? 'Saved' : 'Save Key'}
+                </span>
               </button>
               {userApiKey && (
                 <button
@@ -946,7 +1036,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
 
             <div className="flex justify-between items-center text-[10px] text-slate-400 pt-1">
-              <span>Securely stored on device</span>
+              <span>Auto-saved securely on device</span>
               <a
                 href="https://aistudio.google.com/app/apikey"
                 target="_blank"
