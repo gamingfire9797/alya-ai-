@@ -917,8 +917,12 @@ export const Storage = {
     const alyaChats = uid ? this.loadMessages('alya', profile?.displayName || 'Explorer', uid) : [];
     const jarvisChats = uid ? this.loadMessages('jarvis', profile?.displayName || 'Explorer', uid) : [];
     const settings = this.loadSettings(uid);
+    const autoFeatures = this.loadAutoFeatures(uid);
+    const customBackgrounds = this.loadCustomBackgrounds(uid);
+    const activeBackground = this.loadBackground(uid);
 
     return {
+      backupVersion: '4.0',
       exportedAt: new Date().toISOString(),
       app: 'Alya AI Companion',
       profile,
@@ -933,22 +937,284 @@ export const Storage = {
         preferredLanguage: settings.preferredLanguage,
         voiceSpeed: settings.voiceSpeed,
         voicePitch: settings.voicePitch,
+        voiceVolume: settings.voiceVolume,
+        alyaVoiceId: settings.alyaVoiceId,
+        jarvisVoice: settings.jarvisVoice,
+        ambientMusic: settings.ambientMusic,
+        soundEffects: settings.soundEffects,
+        coreCustomization: settings.coreCustomization,
       },
+      autoFeatures,
+      customBackgrounds,
+      activeBackground,
     };
   },
 
+  /**
+   * Imports an AI Backup JSON bundle into an isolated local profile (or merges into targetUserId).
+   * Validates structure, sanitizes memories, deduplicates chats, and never exposes or imports secrets.
+   */
+  importLocalUserData(
+    rawInput: string | Record<string, any>,
+    options?: { targetUserId?: string; mergeWithExisting?: boolean },
+  ): {
+    success: boolean;
+    error?: string;
+    profile?: UserProfile;
+    chats?: { alya: ChatMessage[]; jarvis: ChatMessage[] };
+    memories?: MemoryItem[];
+    onboardingPreferences?: OnboardingPreferences | null;
+  } {
+    try {
+      const parsedRoot = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
+      if (!parsedRoot || typeof parsedRoot !== 'object') {
+        return { success: false, error: 'Invalid backup file: expected a JSON object.' };
+      }
+
+      const bundle =
+        parsedRoot.exportBundle ||
+        parsedRoot.exportPayload ||
+        parsedRoot.data ||
+        parsedRoot;
+
+      const rawProfile = bundle.profile || bundle.user || bundle.userProfile;
+      const rawChats = bundle.chats || bundle.isolatedUserData?.chats || bundle.userData?.chats;
+      const rawMemories =
+        bundle.memories || bundle.isolatedUserData?.memories || bundle.userData?.memories;
+      const rawPrefs =
+        bundle.onboardingPreferences ||
+        bundle.isolatedUserData?.onboardingPreferences ||
+        bundle.userData?.onboardingPreferences ||
+        rawProfile?.onboardingPreferences ||
+        null;
+
+      if (!rawProfile && !rawChats && !rawMemories && !rawPrefs) {
+        return {
+          success: false,
+          error:
+            'Unrecognized backup format. Please select a valid Alya AI Backup (.json) file.',
+        };
+      }
+
+      const rand = Math.random().toString(36).slice(2, 8);
+      const targetUid = sanitizeUserId(
+        options?.targetUserId || rawProfile?.id || `usr_local_${Date.now().toString(36)}_${rand}`,
+      ) || `usr_local_${Date.now().toString(36)}_${rand}`;
+
+      const existingProfile = this.loadUserProfile(targetUid);
+      const rawUsername = String(
+        rawProfile?.username || existingProfile?.username || `user_${rand}`,
+      )
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_.-]/g, '_');
+
+      const safeUsername =
+        rawUsername === 'gamingfire' ? `explorer_${rand}` : rawUsername || `user_${rand}`;
+      const safeDisplayName =
+        String(
+          rawProfile?.displayName ||
+            rawPrefs?.callsign ||
+            existingProfile?.displayName ||
+            'Explorer',
+        ).trim() || 'Explorer';
+
+      const finalCompanion: CompanionCharacter =
+        rawProfile?.companionPreference === 'jarvis' ||
+        rawPrefs?.companionPreference === 'jarvis' ||
+        bundle.settings?.selectedCompanion === 'jarvis'
+          ? 'jarvis'
+          : 'alya';
+
+      const finalProfile: UserProfile = {
+        ...(existingProfile || {}),
+        id: targetUid,
+        username: safeUsername,
+        displayName:
+          safeDisplayName.toLowerCase() === 'gamingfire' ? 'Explorer' : safeDisplayName,
+        email: rawProfile?.email || existingProfile?.email || undefined,
+        accountType:
+          rawProfile?.accountType === 'guest' ? 'guest' : 'registered',
+        avatarUrl: rawProfile?.avatarUrl || existingProfile?.avatarUrl || 'alya_pink',
+        bannerUrl: rawProfile?.bannerUrl || existingProfile?.bannerUrl || 'cyber_neon',
+        companionPreference: finalCompanion,
+        hasCompletedProfile: true,
+        hasCompletedOnboarding: true,
+        hasCompletedKeySetup: Boolean(rawProfile?.hasCompletedKeySetup),
+        createdAt: rawProfile?.createdAt || existingProfile?.createdAt || new Date().toISOString(),
+        onboardingPreferences: rawPrefs || existingProfile?.onboardingPreferences || undefined,
+      };
+
+      const mergeMode = options?.mergeWithExisting !== false;
+
+      // Deduplicate & sanitize chats
+      const dedupMessages = (list: any[]): ChatMessage[] => {
+        const seen = new Set<string>();
+        const out: ChatMessage[] = [];
+        for (const item of list) {
+          if (!item || typeof item.text !== 'string' || !item.text.trim()) continue;
+          const role =
+            item.role === 'jarvis'
+              ? 'jarvis'
+              : item.role === 'alya' || item.sender === 'alya'
+              ? 'alya'
+              : 'user';
+          const id = String(item.id || `imp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
+          const sig = `id:${id}|txt:${role}:${item.text.trim().toLowerCase()}`;
+          if (seen.has(sig)) continue;
+          seen.add(sig);
+          out.push({
+            id,
+            role,
+            text: item.text.trim().slice(0, 8000),
+            timestamp: String(item.timestamp || TimeEngine.formatChatTimestamp()),
+            emotion: item.emotion || 'normal',
+            language: item.language,
+          });
+        }
+        return out.slice(-80);
+      };
+
+      const incomingAlya = Array.isArray(rawChats?.alya) ? rawChats.alya : [];
+      const incomingJarvis = Array.isArray(rawChats?.jarvis) ? rawChats.jarvis : [];
+
+      const baseAlya = mergeMode
+        ? this.loadMessages('alya', finalProfile.displayName, targetUid).filter(
+            (m) => !m.id.startsWith('welcome-'),
+          )
+        : [];
+      const baseJarvis = mergeMode
+        ? this.loadMessages('jarvis', finalProfile.displayName, targetUid).filter(
+            (m) => !m.id.startsWith('welcome-'),
+          )
+        : [];
+
+      let finalAlya = dedupMessages([...baseAlya, ...incomingAlya]);
+      let finalJarvis = dedupMessages([...baseJarvis, ...incomingJarvis]);
+      if (finalAlya.length === 0) {
+        finalAlya = this.createGreetingMessages('alya', finalProfile.displayName);
+      }
+      if (finalJarvis.length === 0) {
+        finalJarvis = this.createGreetingMessages('jarvis', finalProfile.displayName);
+      }
+
+      // Deduplicate & sanitize memories
+      const baseMemories = mergeMode ? this.loadMemories(targetUid) : [];
+      const incomingMemories = Array.isArray(rawMemories) ? rawMemories : [];
+      const memMap = new Map<string, MemoryItem>();
+      for (const m of [...baseMemories, ...incomingMemories]) {
+        if (!m || typeof m.text !== 'string') continue;
+        const cleanText = this.sanitizeMemoryText(m.text);
+        if (!cleanText) continue;
+        const key = cleanText.toLowerCase();
+        if (!memMap.has(key)) {
+          memMap.set(key, {
+            id: String(m.id || `mem-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+            category:
+              m.category === 'preference' ||
+              m.category === 'goal' ||
+              m.category === 'routine' ||
+              m.category === 'fact' ||
+              m.category === 'relationship'
+                ? m.category
+                : 'preference',
+            text: cleanText,
+            dateAdded: String(m.dateAdded || m.date || TimeEngine.formatHumanDate()),
+            pinned: Boolean(m.pinned),
+          });
+        }
+      }
+      let finalMemories = Array.from(memMap.values()).slice(0, 60);
+      if (rawPrefs) {
+        this.saveOnboardingPreferences(rawPrefs, targetUid);
+        finalMemories = this.mergePreferencesIntoMemories(rawPrefs, finalMemories);
+      }
+
+      this.saveMessages('alya', finalAlya, targetUid);
+      this.saveMessages('jarvis', finalJarvis, targetUid);
+      this.saveMemories(finalMemories, targetUid);
+
+      if (bundle.settings && typeof bundle.settings === 'object') {
+        const currentSettings = this.loadSettings(targetUid);
+        this.saveSettings(
+          {
+            ...currentSettings,
+            ...bundle.settings,
+            userName: finalProfile.displayName,
+            selectedCompanion: finalCompanion,
+          },
+          targetUid,
+        );
+      }
+      if (bundle.autoFeatures && typeof bundle.autoFeatures === 'object') {
+        this.saveAutoFeatures(
+          {
+            ...DEFAULT_AUTO_FEATURES,
+            ...bundle.autoFeatures,
+          },
+          targetUid,
+        );
+      }
+      if (Array.isArray(bundle.customBackgrounds)) {
+        this.saveCustomBackgrounds(bundle.customBackgrounds, targetUid);
+      }
+      if (bundle.activeBackground && bundle.activeBackground.id) {
+        this.saveBackground(bundle.activeBackground, targetUid);
+      }
+
+      // Save profile & register in local device profile list
+      this.saveUserProfile(finalProfile);
+      const registry = this.loadOfflineAccountsRegistry();
+      const existingIdx = registry.findIndex((r) => r.user.id === finalProfile.id);
+      if (existingIdx !== -1) {
+        registry[existingIdx].user = finalProfile;
+      } else {
+        registry.push({ user: finalProfile });
+      }
+      localStorage.setItem(GLOBAL_KEYS.OFFLINE_ACCOUNTS_REGISTRY, JSON.stringify(registry));
+
+      return {
+        success: true,
+        profile: finalProfile,
+        chats: { alya: finalAlya, jarvis: finalJarvis },
+        memories: finalMemories,
+        onboardingPreferences: rawPrefs,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Failed to parse AI Backup JSON file.',
+      };
+    }
+  },
+
   // =========================================================================
-  // OFFLINE / ON-DEVICE MULTI-USER REGISTRY (for Android APK offline resilience)
+  // OFFLINE / ON-DEVICE MULTI-USER REGISTRY (for Local-First Multi-Profile)
   // =========================================================================
   loadOfflineAccountsRegistry(): OfflineAccountRecord[] {
     try {
       const raw = localStorage.getItem(GLOBAL_KEYS.OFFLINE_ACCOUNTS_REGISTRY);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (r) =>
+              r?.user?.id &&
+              r.user.id !== 'usr_default_gamingfire' &&
+              r.user.id !== 'usr_gamingfire_8091' &&
+              String(r.user.username || '').toLowerCase() !== 'gamingfire',
+          );
+        }
       }
     } catch (_) {}
     return [];
+  },
+
+  listLocalUserProfiles(): { user: UserProfile; hasPassword: boolean }[] {
+    return this.loadOfflineAccountsRegistry().map((r) => ({
+      user: r.user,
+      hasPassword: Boolean(r.passwordHash && r.passwordSalt),
+    }));
   },
 
   isOfflineUsernameAvailable(username: string, excludeUserId?: string): boolean {

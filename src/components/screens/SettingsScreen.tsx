@@ -29,6 +29,7 @@ import {
   AlertTriangle,
   Lock,
   Download,
+  Upload,
 } from 'lucide-react';
 import { AppSettings, UserProfile, OnboardingPreferences } from '../../types';
 import { UserProfileCard } from '../profile/UserProfileCard';
@@ -60,6 +61,12 @@ interface SettingsScreenProps {
   sessionToken?: string | null;
   onUpdateProfile?: (updated: UserProfile) => void;
   onSaveOnboardingPreferences?: (prefs: OnboardingPreferences) => Promise<void> | void;
+  onImportUserBackup?: (imported: {
+    profile: UserProfile;
+    chats: { alya: any[]; jarvis: any[] };
+    memories: any[];
+    onboardingPreferences?: OnboardingPreferences | null;
+  }) => void;
   onLogoutUser?: () => void;
   onUpgradeGuestAccount?: () => void;
   onClearChatHistory?: (alsoClearCloud?: boolean) => void;
@@ -83,6 +90,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   sessionToken,
   onUpdateProfile,
   onSaveOnboardingPreferences,
+  onImportUserBackup,
   onLogoutUser,
   onUpgradeGuestAccount,
   onClearChatHistory,
@@ -110,6 +118,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [isExportingData, setIsExportingData] = useState(false);
+  const [isImportingData, setIsImportingData] = useState(false);
+  const backupFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [isExecutingAction, setIsExecutingAction] = useState(false);
   const [accountFeedback, setAccountFeedback] = useState<string | null>(null);
@@ -215,7 +225,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setIsExportingData(true);
     setAccountFeedback(null);
     try {
-      let exportBundle: any = null;
+      const localBundle = Storage.exportLocalUserData(currentUser?.id);
+      let exportBundle: any = localBundle;
       if (sessionToken && !sessionToken.startsWith('offline_tok_') && !sessionToken.startsWith('local_tok_')) {
         try {
           const res = await apiFetch('/api/user/export', {
@@ -224,12 +235,16 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           });
           const data = await res.json();
           if (res.ok && data.success && data.exportBundle) {
-            exportBundle = data.exportBundle;
+            exportBundle = {
+              ...localBundle,
+              ...data.exportBundle,
+              settings: localBundle.settings,
+              autoFeatures: localBundle.autoFeatures,
+              customBackgrounds: localBundle.customBackgrounds,
+              activeBackground: localBundle.activeBackground,
+            };
           }
         } catch (_) {}
-      }
-      if (!exportBundle) {
-        exportBundle = Storage.exportLocalUserData(currentUser?.id);
       }
 
       const jsonStr = JSON.stringify(exportBundle, null, 2);
@@ -238,16 +253,66 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       const link = document.createElement('a');
       const safeName = (currentUser?.username || 'user').replace(/[^a-z0-9_-]/gi, '_');
       link.href = url;
-      link.download = `alya-personal-data-${safeName}.json`;
+      link.download = `alya-ai-backup-${safeName}.json`;
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
       URL.revokeObjectURL(url);
-      setAccountFeedback('Personal data exported as JSON!');
+      setAccountFeedback('AI Backup exported as JSON!');
     } catch {
-      setAccountFeedback('Could not export personal data.');
+      setAccountFeedback('Could not export AI Backup.');
     } finally {
       setIsExportingData(false);
+    }
+  };
+
+  const handleImportPersonalData = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsImportingData(true);
+    setAccountFeedback(null);
+    try {
+      const text = await file.text();
+      const result = Storage.importLocalUserData(text, {
+        targetUserId: currentUser?.id,
+        mergeWithExisting: true,
+      });
+      if (!result.success || !result.profile) {
+        setAccountFeedback(result.error || 'Could not import AI Backup file.');
+        return;
+      }
+
+      if (sessionToken && !sessionToken.startsWith('offline_tok_') && !sessionToken.startsWith('local_tok_')) {
+        try {
+          await apiFetch('/api/user/import', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${sessionToken}`,
+            },
+            body: JSON.stringify({
+              backup: JSON.parse(text),
+              mergeWithExisting: true,
+            }),
+          });
+        } catch (_) {}
+      }
+
+      onImportUserBackup?.({
+        profile: result.profile,
+        chats: result.chats || { alya: [], jarvis: [] },
+        memories: result.memories || [],
+        onboardingPreferences: result.onboardingPreferences,
+      });
+
+      const memCount = result.memories?.length || 0;
+      const msgCount = (result.chats?.alya?.length || 0) + (result.chats?.jarvis?.length || 0);
+      setAccountFeedback(`AI Backup imported! Active: ${memCount} memories & ${msgCount} messages.`);
+    } catch {
+      setAccountFeedback('Invalid AI Backup JSON file.');
+    } finally {
+      setIsImportingData(false);
     }
   };
 
@@ -275,10 +340,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 type="button"
                 onClick={onLogoutUser}
                 className="flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-lg bg-white/5 hover:bg-rose-500/20 border border-white/10 hover:border-rose-500/30 text-slate-300 hover:text-rose-300 transition-colors"
-                title="Sign out of current session"
+                title="Sign out or switch local profile"
               >
                 <LogOut size={12} />
-                <span>Sign Out</span>
+                <span>Switch Profile / Sign Out</span>
               </button>
             )}
           </div>
@@ -300,18 +365,14 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
           <div className="glass-card rounded-2xl p-3 border border-pink-500/20 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2">
-                <span className="text-slate-400">Account Status:</span>
+                <span className="text-slate-400">Profile Mode:</span>
                 {currentUser?.accountType === 'guest' ? (
                   <span className="px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-300 font-bold text-[10px]">
                     Guest Session (Local Only)
                   </span>
-                ) : currentUser?.accountType === 'google' ? (
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 font-bold text-[10px]">
-                    Google Account Linked
-                  </span>
                 ) : (
                   <span className="px-2 py-0.5 rounded-full bg-pink-500/20 border border-pink-500/30 text-pink-200 font-bold text-[10px]">
-                    Registered Account
+                    Isolated Local-First Profile
                   </span>
                 )}
               </div>
@@ -334,7 +395,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                     className="shrink-0 px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] flex items-center justify-center gap-1.5 transition-all shadow-sm"
                   >
                     <UserPlus size={12} />
-                    <span>Sign In / Link Account</span>
+                    <span>Create Dedicated Profile</span>
                   </button>
                 )}
               </div>
@@ -361,7 +422,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pt-1 border-t border-white/10">
+            <input
+              ref={backupFileInputRef}
+              type="file"
+              accept="application/json,.json"
+              onChange={handleImportPersonalData}
+              className="hidden"
+            />
+
+            <div className="grid grid-cols-2 sm:grid-cols-6 gap-1.5 pt-1 border-t border-white/10">
               {currentUser?.accountType !== 'guest' && (
                 <button
                   type="button"
@@ -383,9 +452,20 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 onClick={handleExportPersonalData}
                 disabled={isExportingData}
                 className="py-1.5 px-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors disabled:opacity-50"
+                title="Export your profile, memories, preferences, and chats as an AI Backup JSON file"
               >
                 <Download size={11} className="text-emerald-400" />
-                <span>{isExportingData ? 'Exporting...' : 'Export Data'}</span>
+                <span>{isExportingData ? 'Exporting...' : 'Export Backup'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => backupFileInputRef.current?.click()}
+                disabled={isImportingData}
+                className="py-1.5 px-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 text-[11px] font-semibold flex items-center justify-center gap-1 transition-colors disabled:opacity-50"
+                title="Import an Alya AI Backup JSON file into this profile"
+              >
+                <Upload size={11} className="text-sky-400" />
+                <span>{isImportingData ? 'Importing...' : 'Import Backup'}</span>
               </button>
               <button
                 type="button"
@@ -443,7 +523,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </div>
                 <div className="space-y-1">
                   <label className="text-[10px] text-slate-300 font-semibold block">
-                    Current Password (leave blank if setting password on a Google-linked account)
+                    Current Password (leave blank if setting a password for the first time)
                   </label>
                   <input
                     type="password"

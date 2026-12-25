@@ -1680,6 +1680,77 @@ class AdminStoreManager {
     }
     return false;
   }
+
+  importOwnUserData(
+    userId: string,
+    payload: {
+      profile?: any;
+      chats?: { alya?: any[]; jarvis?: any[] };
+      memories?: any[];
+      onboardingPreferences?: any;
+      mergeWithExisting?: boolean;
+    },
+  ): { success: boolean; user?: any; userData?: any; error?: string } {
+    const user = this.data.users.find((u) => u.id === userId);
+    if (!user) {
+      return { success: false, error: 'User account not found.' };
+    }
+    const rec = this.ensureUserDataRecord(userId);
+    const mergeMode = payload.mergeWithExisting !== false;
+
+    if (payload.profile && typeof payload.profile === 'object') {
+      if (payload.profile.displayName && String(payload.profile.displayName).trim()) {
+        const cleanDisplay = String(payload.profile.displayName).trim().slice(0, 40);
+        if (cleanDisplay.toLowerCase() !== 'gamingfire') {
+          user.displayName = cleanDisplay;
+        }
+      }
+      if (payload.profile.avatarUrl) user.avatarUrl = String(payload.profile.avatarUrl);
+      if (payload.profile.bannerUrl) user.bannerUrl = String(payload.profile.bannerUrl);
+      if (payload.profile.companionPreference === 'jarvis' || payload.profile.companionPreference === 'alya') {
+        user.companion = payload.profile.companionPreference;
+      }
+    }
+
+    if (payload.chats && typeof payload.chats === 'object') {
+      const inAlya = Array.isArray(payload.chats.alya) ? payload.chats.alya : [];
+      const inJarvis = Array.isArray(payload.chats.jarvis) ? payload.chats.jarvis : [];
+      rec.chats.alya = this.deduplicateMessages(
+        mergeMode ? [...rec.chats.alya, ...inAlya] : inAlya,
+      );
+      rec.chats.jarvis = this.deduplicateMessages(
+        mergeMode ? [...rec.chats.jarvis, ...inJarvis] : inJarvis,
+      );
+      user.chatCount = rec.chats.alya.length + rec.chats.jarvis.length;
+    }
+
+    if (Array.isArray(payload.memories)) {
+      const baseMem = mergeMode ? rec.memories : [];
+      const memMap = new Map<string, any>();
+      for (const m of [...baseMem, ...payload.memories]) {
+        if (m && typeof m.text === 'string' && m.text.trim()) {
+          memMap.set(m.text.toLowerCase().trim(), m);
+        }
+      }
+      rec.memories = Array.from(memMap.values()).slice(0, 60);
+      user.memoriesCount = rec.memories.length;
+    }
+
+    if (payload.onboardingPreferences && typeof payload.onboardingPreferences === 'object') {
+      rec.onboardingPreferences = payload.onboardingPreferences;
+      user.onboardingPreferences = payload.onboardingPreferences;
+    }
+
+    user.lastActive = new Date().toISOString();
+    this.saveData();
+
+    return {
+      success: true,
+      user: this.sanitizeUser(user),
+      userData: rec,
+    };
+  }
 }
 
 export const adminStore = new AdminStoreManager();
+

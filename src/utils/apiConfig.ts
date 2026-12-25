@@ -3,6 +3,9 @@ import {
   executeDirectChatStream,
   executeDirectScreenUnderstand,
   executeDirectValidateKey,
+  executeDirectWorkCodeAssist,
+  executeDirectWorkSearch,
+  executeDirectWorkSummarize,
   hasUsableClientGeminiKey,
 } from './clientGeminiEngine';
 import { Storage } from './storage';
@@ -20,12 +23,13 @@ import { Storage } from './storage';
 
 const STORAGE_KEY_API_BASE = 'alya_custom_api_base_url_v1';
 
-// Default hosted Cloud Run backend URLs for packaged Android APK builds when no custom URL is set.
-// Note: DEFAULT_SHARED_BACKEND_URL (ais-pre-*) is tried before DEFAULT_DEV_BACKEND_URL (ais-dev-*)
-// because ais-dev-* requires AI Studio browser login cookies (/__cookie_check.html).
+// Default hosted Cloud Run backend URL for packaged Android APK builds when no custom URL is set.
+// Note: We strictly avoid falling back to ais-dev-* from a packaged APK because ais-dev-*
+// is gated by AI Studio browser login cookies (/__cookie_check.html) and blocks cross-origin requests.
 const DEFAULT_SHARED_BACKEND_URL = 'https://ais-pre-y7i5w4adihz6rn7hgkovjj-893936621001.asia-east1.run.app';
-const DEFAULT_DEV_BACKEND_URL = 'https://ais-dev-y7i5w4adihz6rn7hgkovjj-893936621001.asia-east1.run.app';
 const DEFAULT_API_TIMEOUT_MS = 20000;
+const NATIVE_REMOTE_TIMEOUT_MS = 9000;
+const NATIVE_FAST_PROBE_TIMEOUT_MS = 5000;
 const UNREACHABLE_ORIGIN_TTL_MS = 60000;
 
 export interface ApiDiagnosticFailure {
@@ -223,21 +227,21 @@ export function setCustomApiBaseUrl(url: string): boolean {
  */
 export function getCandidateRemoteBaseUrls(): string[] {
   const candidates: string[] = [];
-  const addCandidate = (url?: string) => {
+  const addCandidate = (url?: string, allowDevUrl = false) => {
     const norm = normalizeBaseUrl(url || '');
-    if (norm && isValidBackendUrl(norm, true) && !candidates.includes(norm)) {
+    if (!norm) return;
+    if (!allowDevUrl && norm.includes('ais-dev-')) return;
+    if (isValidBackendUrl(norm, true) && !candidates.includes(norm)) {
       candidates.push(norm);
     }
   };
 
   if (lastVerifiedRemoteBaseUrl) {
-    addCandidate(lastVerifiedRemoteBaseUrl);
+    addCandidate(lastVerifiedRemoteBaseUrl, true);
   }
-  addCandidate(getCustomApiBaseUrl());
-  addCandidate((import.meta as any).env?.VITE_API_BASE_URL);
-  addCandidate(DEFAULT_SHARED_BACKEND_URL);
-  addCandidate((import.meta as any).env?.VITE_APP_URL);
-  addCandidate(DEFAULT_DEV_BACKEND_URL);
+  addCandidate(getCustomApiBaseUrl(), true);
+  addCandidate((import.meta as any).env?.VITE_API_BASE_URL, false);
+  addCandidate(DEFAULT_SHARED_BACKEND_URL, false);
 
   return candidates;
 }
@@ -401,7 +405,7 @@ async function createStandaloneAndroidUtilityResponse(
         character: 'Alya & Jarvis Dual Engine',
         hasGeminiKey: hasLocalKey,
         backendReachable: false,
-        models: ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash'],
+        models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'],
         serverYear: new Date().getFullYear(),
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -587,15 +591,52 @@ async function createStandaloneAndroidUtilityResponse(
     cleanPath === '/api/user/chats' ||
     cleanPath === '/api/user/memories' ||
     cleanPath === '/api/user/preferences' ||
-    cleanPath === '/api/user/data'
+    cleanPath === '/api/user/data' ||
+    cleanPath === '/api/user/import' ||
+    cleanPath === '/api/support/submit-ticket'
   ) {
-    return new Response(JSON.stringify({ success: true, standalone: true }), {
+    return new Response(JSON.stringify({ success: true, standalone: true, ticketId: `local_${Date.now()}` }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     });
   }
 
-  if (cleanPath === '/api/profile/update' || cleanPath === '/api/auth/update-profile') {
+  if (cleanPath === '/api/user/export') {
+    const activeProfile = Storage.loadUserProfile();
+    const uid = activeProfile?.id;
+    const bundle = {
+      profile: activeProfile,
+      chats: {
+        alya: uid ? Storage.loadMessages('alya', activeProfile?.displayName, uid) : [],
+        jarvis: uid ? Storage.loadMessages('jarvis', activeProfile?.displayName, uid) : [],
+      },
+      memories: uid ? Storage.loadMemories(uid) : [],
+      onboardingPreferences: uid ? Storage.loadOnboardingPreferences(uid) : null,
+    };
+    return new Response(
+      JSON.stringify({
+        success: true,
+        standalone: true,
+        exportBundle: bundle,
+        exportPayload: bundle,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+
+  if (cleanPath === '/api/work/search') {
+    return executeDirectWorkSearch(parseJsonBodySafely(init));
+  }
+
+  if (cleanPath === '/api/work/code-assist') {
+    return executeDirectWorkCodeAssist(parseJsonBodySafely(init));
+  }
+
+  if (cleanPath === '/api/work/summarize') {
+    return executeDirectWorkSummarize(parseJsonBodySafely(init));
+  }
+
+  if (cleanPath === '/api/profile/update' || cleanPath === '/api/auth/update-profile' || cleanPath === '/api/user/profile') {
     const body = parseJsonBodySafely(init);
     const activeProfile = Storage.loadUserProfile();
     const updatedUser = {
@@ -611,7 +652,7 @@ async function createStandaloneAndroidUtilityResponse(
       displayName: body.displayName || activeProfile?.displayName || 'Explorer',
       avatarUrl: body.avatarUrl || activeProfile?.avatarUrl || 'alya_pink',
       bannerUrl: body.bannerUrl || activeProfile?.bannerUrl || 'cyber_neon',
-      companionPreference: (body.companion || activeProfile?.companionPreference || 'alya') as 'alya' | 'jarvis',
+      companionPreference: (body.companion || body.companionPreference || activeProfile?.companionPreference || 'alya') as 'alya' | 'jarvis',
       onboardingPreferences: body.onboardingPreferences || activeProfile?.onboardingPreferences,
     };
     return new Response(
@@ -671,9 +712,9 @@ function buildDiagnosticConnectionError(
     }
 
     const err: any = new Error(
-      'Android Backend Connection Error (CORS / Unauthenticated Preview Server): The mobile app could not reach the cloud backend because AI Studio Dev URLs (ais-dev-*) require browser login cookies (/__cookie_check.html) and block cross-origin APK requests, and the public shared server (ais-pre-*) returned HTTP 404 (not yet published). To fix this immediately: open Menu → Settings and enter your Gemini API Key (AIza...) for direct on-device Gemini connection, or set a deployed public HTTPS Backend Server URL.',
+      'Could not connect to the cloud AI backend from this phone. Open Menu → Settings and enter your Gemini API Key (starting with "AIza...") so Alya can connect directly to Google Gemini from your device without needing a backend server.',
     );
-    err.errorType = 'backend_unreachable';
+    err.errorType = 'missing_key';
     err.retryable = false;
     return err;
   }
@@ -806,6 +847,37 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   const explicitKey = parsedBody?.userApiKey || parsedBody?.apiKey;
   const nativeOrigin = isPackagedNativeOrigin();
   const customUrl = getCustomApiBaseUrl();
+  const hasClientKey = hasUsableClientGeminiKey(explicitKey);
+
+  // Fast-path for packaged Android APK: when the user has entered a valid Gemini API key on their device
+  // and no custom remote server URL is configured, execute AI calls directly via Google Gemini API
+  // so replies arrive immediately without waiting on unreachable/unauthenticated cloud preview origins.
+  if (nativeOrigin && !customUrl && hasClientKey) {
+    if (cleanPath === '/api/chat/stream') {
+      return executeDirectChatStream(parsedBody);
+    }
+    if (cleanPath === '/api/chat') {
+      return executeDirectChat(parsedBody);
+    }
+    if (cleanPath === '/api/validate-key') {
+      return executeDirectValidateKey(parsedBody);
+    }
+    if (cleanPath === '/api/screen-understand') {
+      return executeDirectScreenUnderstand(parsedBody);
+    }
+    if (cleanPath === '/api/work/search') {
+      return executeDirectWorkSearch(parsedBody);
+    }
+    if (cleanPath === '/api/work/code-assist') {
+      return executeDirectWorkCodeAssist(parsedBody);
+    }
+    if (cleanPath === '/api/work/summarize') {
+      return executeDirectWorkSummarize(parsedBody);
+    }
+    if (cleanPath === '/api/tts') {
+      return createStandaloneAndroidUtilityResponse(apiPath, init) as Promise<Response>;
+    }
+  }
 
   // Build candidate backend base URLs. On Web, always prioritize same-origin ('') first unless customUrl is set.
   const allBaseCandidates = nativeOrigin
@@ -828,11 +900,17 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     }
   }
 
+  const perRequestTimeoutMs = nativeOrigin
+    ? cleanPath === '/api/status' || cleanPath === '/api/health' || cleanPath === '/api/time' || cleanPath === '/api/tts'
+      ? NATIVE_FAST_PROBE_TIMEOUT_MS
+      : NATIVE_REMOTE_TIMEOUT_MS
+    : DEFAULT_API_TIMEOUT_MS;
+
   for (let i = 0; i < activeCandidates.length; i++) {
     const base = activeCandidates[i];
     const targetUrl = base ? `${base}${apiPath}` : apiPath;
     const startTime = Date.now();
-    const { signal, didTimeout, cleanup } = createTimedRequestSignal(init?.signal, DEFAULT_API_TIMEOUT_MS);
+    const { signal, didTimeout, cleanup } = createTimedRequestSignal(init?.signal, perRequestTimeoutMs);
 
     try {
       const mergedHeaders = new Headers(init?.headers || {});
@@ -889,19 +967,29 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
         continue;
       }
 
-      // If the backend server returned 401/503 (missing/invalid server key) AND the user has a valid client key,
+      // If the backend server returned 401/503 (missing/invalid server key) AND a usable client/bridge key exists,
       // allow direct client Gemini engine to fulfill the request.
       if (
         (res.status === 401 || res.status === 503) &&
-        hasUsableClientGeminiKey(explicitKey) &&
-        (cleanPath === '/api/chat' || cleanPath === '/api/chat/stream' || cleanPath === '/api/validate-key')
+        hasClientKey &&
+        (cleanPath === '/api/chat' ||
+          cleanPath === '/api/chat/stream' ||
+          cleanPath === '/api/validate-key' ||
+          cleanPath === '/api/screen-understand' ||
+          cleanPath === '/api/work/search' ||
+          cleanPath === '/api/work/code-assist' ||
+          cleanPath === '/api/work/summarize')
       ) {
         console.info(
-          `[API Diagnostic] Backend returned HTTP ${res.status} on ${cleanPath}; switching to direct client Gemini key.`,
+          `[API Info] Backend returned HTTP ${res.status} on ${cleanPath}; switching to direct client Gemini engine.`,
         );
         if (cleanPath === '/api/validate-key') return executeDirectValidateKey(parsedBody);
         if (cleanPath === '/api/chat/stream') return executeDirectChatStream(parsedBody);
         if (cleanPath === '/api/chat') return executeDirectChat(parsedBody);
+        if (cleanPath === '/api/screen-understand') return executeDirectScreenUnderstand(parsedBody);
+        if (cleanPath === '/api/work/search') return executeDirectWorkSearch(parsedBody);
+        if (cleanPath === '/api/work/code-assist') return executeDirectWorkCodeAssist(parsedBody);
+        if (cleanPath === '/api/work/summarize') return executeDirectWorkSummarize(parsedBody);
       }
 
       if (base && res.ok) {
@@ -958,17 +1046,26 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
     return executeDirectValidateKey(parsedBody);
   }
 
-  if (hasUsableClientGeminiKey(explicitKey)) {
+  if (hasClientKey) {
     if (cleanPath === '/api/chat/stream') {
-      console.info('[API Diagnostic] Backend unreachable; executing /api/chat/stream directly via client Gemini key.');
+      console.info('[API Info] Backend unreachable; executing /api/chat/stream directly via client Gemini key.');
       return executeDirectChatStream(parsedBody);
     }
     if (cleanPath === '/api/chat') {
-      console.info('[API Diagnostic] Backend unreachable; executing /api/chat directly via client Gemini key.');
+      console.info('[API Info] Backend unreachable; executing /api/chat directly via client Gemini key.');
       return executeDirectChat(parsedBody);
     }
     if (cleanPath === '/api/screen-understand') {
       return executeDirectScreenUnderstand(parsedBody);
+    }
+    if (cleanPath === '/api/work/search') {
+      return executeDirectWorkSearch(parsedBody);
+    }
+    if (cleanPath === '/api/work/code-assist') {
+      return executeDirectWorkCodeAssist(parsedBody);
+    }
+    if (cleanPath === '/api/work/summarize') {
+      return executeDirectWorkSummarize(parsedBody);
     }
   }
 

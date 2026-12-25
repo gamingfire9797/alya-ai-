@@ -211,13 +211,16 @@ export function classifyGeminiProviderError(error: any): {
 
   const lower = `${rawMsg} ${error?.status || ''} ${error?.code || ''}`.toLowerCase();
 
+  const isModelAccessError =
+    lower.includes('model') || lower.includes('not found') || lower.includes('is not supported');
+
   if (
     lower.includes('api_key_invalid') ||
     lower.includes('api key not valid') ||
     lower.includes('access_token_type_unsupported') ||
     lower.includes('unauthenticated') ||
     lower.includes('401') ||
-    lower.includes('permission_denied')
+    (lower.includes('permission_denied') && !isModelAccessError)
   ) {
     return {
       message:
@@ -271,8 +274,8 @@ async function generateClientContentWithFallback(
   systemInstruction?: string,
 ): Promise<string> {
   const models = [
-    { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.LOW },
-    { model: 'gemini-3.1-flash-lite', thinkingLevel: undefined },
+    { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+    { model: 'gemini-3.5-flash-lite', thinkingLevel: undefined },
     { model: 'gemini-2.5-flash', thinkingLevel: undefined },
   ];
 
@@ -460,8 +463,8 @@ export async function executeDirectChatStream(body: any): Promise<Response> {
   const readable = new ReadableStream({
     async start(controller) {
       const models = [
-        { model: 'gemini-3.8-flash', thinkingLevel: ThinkingLevel.LOW },
-        { model: 'gemini-3.1-flash-lite', thinkingLevel: undefined },
+        { model: 'gemini-4-hydrogen', thinkingLevel: ThinkingLevel.LOW },
+        { model: 'gemini-3.5-flash-lite', thinkingLevel: undefined },
         { model: 'gemini-2.5-flash', thinkingLevel: undefined },
       ];
 
@@ -606,6 +609,179 @@ export async function executeDirectScreenUnderstand(body: any): Promise<Response
         analysis: info.message,
         emotion: 'concerned',
         error: info.message,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+}
+
+export async function executeDirectWorkSearch(body: any): Promise<Response> {
+  const query = String(body?.query || '').trim();
+  const companion = body?.companion === 'jarvis' ? 'jarvis' : 'alya';
+  const key = resolveClientGeminiKey(body?.userApiKey || body?.apiKey);
+  if (!key || !query) {
+    return new Response(
+      JSON.stringify({
+        query,
+        overview: `Search results for "${query}". Enter your Gemini API key in Settings for live AI research.`,
+        sources: [
+          {
+            title: `${query} - Google Search`,
+            url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+            snippet: `Direct Google Search results for ${query}`,
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+
+  try {
+    const ai = createClientGenAI(key);
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `You are ${companion === 'jarvis' ? 'Jarvis' : 'Alya'}, acting as an AI Web Browser research engine. User search query: "${query}". Provide a well-structured markdown overview synthesizing the answer with key facts.`,
+      config: { tools: [{ googleSearch: {} }] },
+    });
+    const overview = response?.text || `Search results for "${query}".`;
+    const chunks = (response?.candidates?.[0] as any)?.groundingMetadata?.groundingChunks || [];
+    const sources = chunks
+      .map((c: any, idx: number) => ({
+        title: c?.web?.title || `Reference ${idx + 1}`,
+        url: c?.web?.uri || `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+        snippet: c?.web?.title ? `Verified web source for "${query}"` : 'Grounding reference',
+      }))
+      .slice(0, 6);
+
+    return new Response(
+      JSON.stringify({
+        query,
+        overview,
+        sources:
+          sources.length > 0
+            ? sources
+            : [
+                {
+                  title: `${query} - Google Search`,
+                  url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+                  snippet: `Search results for ${query}`,
+                },
+              ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  } catch {
+    return new Response(
+      JSON.stringify({
+        query,
+        overview: `Search summary for **${query}** (direct fallback).`,
+        sources: [
+          {
+            title: `${query} - Google Search`,
+            url: `https://www.google.com/search?q=${encodeURIComponent(query)}`,
+            snippet: `Search results for ${query}`,
+          },
+        ],
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+}
+
+export async function executeDirectWorkCodeAssist(body: any): Promise<Response> {
+  const code = String(body?.code || '');
+  const language = String(body?.language || 'javascript');
+  const action = String(body?.action || 'explain');
+  const prompt = String(body?.prompt || '');
+  const companion = body?.companion === 'jarvis' ? 'jarvis' : 'alya';
+  const key = resolveClientGeminiKey(body?.userApiKey || body?.apiKey);
+
+  if (!key) {
+    return new Response(
+      JSON.stringify({
+        explanation: 'Configure your Gemini API key in Settings to unlock AI code assistance on this device.',
+        codeOnly: code,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+
+  try {
+    const ai = createClientGenAI(key);
+    const fullText = await generateClientContentWithFallback(
+      ai,
+      `Action: ${action}\nLanguage: ${language}\n\n\`\`\`${language}\n${code}\n\`\`\`\n\nRequest: ${prompt || 'Analyze cleanly'}`,
+      `You are ${companion === 'jarvis' ? 'Jarvis, senior software architect' : 'Alya, friendly senior developer'}. Be concise and accurate.`,
+    );
+    const codeBlockMatch = fullText.match(/```(?:[a-z0-9_-]+)?\n([\s\S]*?)```/i);
+    return new Response(
+      JSON.stringify({
+        action,
+        explanation: fullText,
+        codeOnly: codeBlockMatch ? codeBlockMatch[1].trim() : code,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  } catch (err: any) {
+    const info = classifyGeminiProviderError(err);
+    return new Response(
+      JSON.stringify({
+        explanation: info.message,
+        codeOnly: code,
+        error: info.message,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+}
+
+export async function executeDirectWorkSummarize(body: any): Promise<Response> {
+  const url = String(body?.url || '');
+  const title = String(body?.title || 'Page Summary');
+  const content = String(body?.content || '');
+  const companion = body?.companion === 'jarvis' ? 'jarvis' : 'alya';
+  const key = resolveClientGeminiKey(body?.userApiKey || body?.apiKey);
+
+  if (!key) {
+    return new Response(
+      JSON.stringify({
+        title,
+        summary: `Summary of ${title || url}. Configure your Gemini API key in Settings for full AI summarization.`,
+        keyTakeaways: ['Add your Gemini API key in Settings for live page summarization.'],
+        readingTime: '2 min',
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+
+  try {
+    const ai = createClientGenAI(key);
+    const summaryText = await generateClientContentWithFallback(
+      ai,
+      `You are ${companion === 'jarvis' ? 'Jarvis' : 'Alya'}. Summarize:\nTitle: "${title}"\nURL: "${url}"\nContent:\n${content.slice(0, 10000)}\n\nProvide brief executive summary and 4-5 key bullet takeaways.`,
+    );
+    const bullets = summaryText
+      .split('\n')
+      .filter((line) => line.trim().startsWith('•') || line.trim().startsWith('-') || /^\d+\./.test(line.trim()))
+      .map((b) => b.replace(/^[•\-\d\.]\s*/, '').trim())
+      .slice(0, 5);
+    return new Response(
+      JSON.stringify({
+        title,
+        summary: summaryText,
+        keyTakeaways: bullets.length > 0 ? bullets : ['Summary analyzed directly on device.'],
+        readingTime: `${Math.max(1, Math.ceil(content.split(/\s+/).length / 200))} min read`,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  } catch (err: any) {
+    const info = classifyGeminiProviderError(err);
+    return new Response(
+      JSON.stringify({
+        title,
+        summary: info.message,
+        keyTakeaways: [],
+        readingTime: '1 min',
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     );

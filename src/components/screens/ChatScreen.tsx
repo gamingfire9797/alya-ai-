@@ -285,7 +285,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({
                         userId: anonymousUserId,
-                        userName: userName || 'Gamingfire',
+                        userName: userName || 'Friend',
                         companion: character,
                         reason: supportReason.trim(),
                         messages: messages.slice(-10).map((m) => ({

@@ -3,7 +3,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
-import { adminStore } from './server/adminStore.js';
+import { adminStore } from './server/adminStore.ts';
 
 dotenv.config();
 
@@ -22,7 +22,7 @@ app.use('/api', (req, res, next) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-Requested-With, Accept, Origin',
+    'Content-Type, Authorization, X-Requested-With, Accept, Origin, X-Gemini-Api-Key, X-Confirm-Delete',
   );
   res.setHeader('Access-Control-Max-Age', '86400');
 
@@ -46,6 +46,35 @@ function getServerApiKey(): string {
   return sanitizeApiKey(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
 }
 
+// Track whether the current server environment key has recently failed authentication (e.g. unlinked __AISTUDIO_SECR placeholder)
+let lastInvalidServerKey = '';
+let serverKeyInvalidUntil = 0;
+
+function markServerKeyValidity(key: string, isValid: boolean): void {
+  const serverKey = getServerApiKey();
+  if (!serverKey || key !== serverKey) return;
+  if (isValid) {
+    lastInvalidServerKey = '';
+    serverKeyInvalidUntil = 0;
+  } else {
+    lastInvalidServerKey = serverKey;
+    serverKeyInvalidUntil = Date.now() + 60000;
+  }
+}
+
+function isServerKeyCurrentlyMarkedInvalid(): boolean {
+  const serverKey = getServerApiKey();
+  if (!serverKey) return true;
+  if (lastInvalidServerKey === serverKey && Date.now() < serverKeyInvalidUntil) {
+    return true;
+  }
+  return false;
+}
+
+function isLikelyUsableKeyString(key: string): boolean {
+  return Boolean(key && key.length >= 20);
+}
+
 function createGeminiClient(key: string): GoogleGenAI {
   return new GoogleGenAI({
     apiKey: key,
@@ -57,9 +86,21 @@ function createGeminiClient(key: string): GoogleGenAI {
   });
 }
 
+function createTtsGeminiClient(key: string): GoogleGenAI {
+  return new GoogleGenAI({
+    apiKey: key,
+    apiVersion: 'v1beta',
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+}
+
 function getAIInstance(customKey?: string): GoogleGenAI | null {
   const cleanCustom = sanitizeApiKey(customKey);
-  if (cleanCustom.length > 10) {
+  if (isLikelyUsableKeyString(cleanCustom)) {
     try {
       return createGeminiClient(cleanCustom);
     } catch {
@@ -67,7 +108,7 @@ function getAIInstance(customKey?: string): GoogleGenAI | null {
     }
   }
   const serverKey = getServerApiKey();
-  if (serverKey.length > 10) {
+  if (isLikelyUsableKeyString(serverKey)) {
     try {
       return createGeminiClient(serverKey);
     } catch {
@@ -77,22 +118,42 @@ function getAIInstance(customKey?: string): GoogleGenAI | null {
   return null;
 }
 
+function getTtsAIInstance(customKey?: string): GoogleGenAI | null {
+  const cleanCustom = sanitizeApiKey(customKey);
+  if (isLikelyUsableKeyString(cleanCustom)) {
+    try {
+      return createTtsGeminiClient(cleanCustom);
+    } catch {
+      // Fall through to server key
+    }
+  }
+  const serverKey = getServerApiKey();
+  if (isLikelyUsableKeyString(serverKey)) {
+    try {
+      return createTtsGeminiClient(serverKey);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function getAICandidates(
   customKey?: string,
-): Array<{ client: GoogleGenAI; source: 'client_custom_key' | 'server_env_key' }> {
-  const candidates: Array<{ client: GoogleGenAI; source: 'client_custom_key' | 'server_env_key' }> = [];
+): Array<{ client: GoogleGenAI; source: 'client_custom_key' | 'server_env_key'; key: string }> {
+  const candidates: Array<{ client: GoogleGenAI; source: 'client_custom_key' | 'server_env_key'; key: string }> = [];
   const cleanCustom = sanitizeApiKey(customKey);
   const serverKey = getServerApiKey();
 
-  if (cleanCustom.length > 10) {
+  if (isLikelyUsableKeyString(cleanCustom)) {
     try {
-      candidates.push({ client: createGeminiClient(cleanCustom), source: 'client_custom_key' });
+      candidates.push({ client: createGeminiClient(cleanCustom), source: 'client_custom_key', key: cleanCustom });
     } catch {}
   }
 
-  if (serverKey.length > 10 && serverKey !== cleanCustom) {
+  if (isLikelyUsableKeyString(serverKey) && serverKey !== cleanCustom) {
     try {
-      candidates.push({ client: createGeminiClient(serverKey), source: 'server_env_key' });
+      candidates.push({ client: createGeminiClient(serverKey), source: 'server_env_key', key: serverKey });
     } catch {}
   }
 
@@ -189,7 +250,7 @@ function getGeminiErrorMessage(error: any): {
   if (errString.includes('access_token_type_unsupported')) {
     return {
       message:
-        'Server GEMINI_API_KEY is not a valid Gemini Developer API key (expected key starting with "AIza..."). Please update GEMINI_API_KEY in server secrets or enter your personal Gemini API key in Settings.',
+        'No active Gemini API key is configured. Please check or select a valid GEMINI_API_KEY in Settings > Secrets (or enter a valid "AIza..." Gemini API key in App Settings).',
       errorType: 'invalid_key',
       isHighDemand: false,
       statusCode: 401,
@@ -209,7 +270,7 @@ function getGeminiErrorMessage(error: any): {
   ) {
     return {
       message:
-        'Gemini API authentication failed (API key not valid). Please configure a valid GEMINI_API_KEY in server secrets or enter a valid Gemini API key in Settings.',
+        'Gemini API authentication failed (API key not valid). Please check GEMINI_API_KEY in Settings > Secrets or enter a valid "AIza..." Gemini API key in App Settings.',
       errorType: 'invalid_key',
       isHighDemand: false,
       statusCode: 401,
@@ -578,8 +639,8 @@ async function generateGeminiContentWithFastFallback(
   timeoutMs = 15000,
 ): Promise<any> {
   const modelsToTry = [
-    { model: 'gemini-3.8-flash', timeoutMs: 15000, thinkingLevel: ThinkingLevel.LOW },
-    { model: 'gemini-3.1-flash-lite', timeoutMs: 12000, thinkingLevel: undefined },
+    { model: 'gemini-4-hydrogen', timeoutMs: 15000, thinkingLevel: ThinkingLevel.LOW },
+    { model: 'gemini-3.5-flash-lite', timeoutMs: 12000, thinkingLevel: undefined },
     { model: 'gemini-2.5-flash', timeoutMs: 12000, thinkingLevel: undefined },
   ];
 
@@ -588,10 +649,11 @@ async function generateGeminiContentWithFastFallback(
     const t0 = Date.now();
     try {
       const baseConfig = { ...(options.config || {}) };
-      if (model === 'gemini-3.8-flash') {
+      if (model.startsWith('gemini-4-') || model === 'gemini-3.8-flash') {
         delete baseConfig.temperature;
         delete baseConfig.topP;
         delete baseConfig.topK;
+        delete baseConfig.candidateCount;
       }
       const configWithSpeed = thinkingLevel
         ? {
@@ -621,12 +683,15 @@ async function generateGeminiContentWithFastFallback(
     } catch (err: any) {
       lastError = err;
       const errInfo = getGeminiErrorMessage(err);
-      console.warn(
-        `[AI Diagnostic] Model ${model} failed after ${Date.now() - t0}ms (type=${errInfo.errorType}, status=${errInfo.statusCode})`,
-      );
       if (errInfo.errorType === 'invalid_key') {
+        console.info(
+          `[AI Info] Model ${model} returned ${errInfo.statusCode} (${errInfo.errorType}) after ${Date.now() - t0}ms`,
+        );
         break;
       }
+      console.info(
+        `[AI Info] Model ${model} attempt ended after ${Date.now() - t0}ms (type=${errInfo.errorType}, status=${errInfo.statusCode})`,
+      );
     }
   }
 
@@ -647,8 +712,8 @@ async function* generateGeminiStreamWithFastFallback(
   },
 ): AsyncGenerator<{ text: string }> {
   const modelsToTry = [
-    { model: 'gemini-3.8-flash', timeoutMs: 15000, thinkingLevel: ThinkingLevel.LOW },
-    { model: 'gemini-3.1-flash-lite', timeoutMs: 12000, thinkingLevel: undefined },
+    { model: 'gemini-4-hydrogen', timeoutMs: 15000, thinkingLevel: ThinkingLevel.LOW },
+    { model: 'gemini-3.5-flash-lite', timeoutMs: 12000, thinkingLevel: undefined },
     { model: 'gemini-2.5-flash', timeoutMs: 12000, thinkingLevel: undefined },
   ];
 
@@ -659,10 +724,11 @@ async function* generateGeminiStreamWithFastFallback(
     const t0 = Date.now();
     try {
       const baseConfig = { ...(options.config || {}) };
-      if (model === 'gemini-3.8-flash') {
+      if (model.startsWith('gemini-4-') || model === 'gemini-3.8-flash') {
         delete baseConfig.temperature;
         delete baseConfig.topP;
         delete baseConfig.topK;
+        delete baseConfig.candidateCount;
       }
       const configWithSpeed = thinkingLevel
         ? {
@@ -699,15 +765,18 @@ async function* generateGeminiStreamWithFastFallback(
     } catch (err: any) {
       lastError = err;
       const errInfo = getGeminiErrorMessage(err);
-      console.warn(
-        `[AI Diagnostic] Stream ${model} failed after ${Date.now() - t0}ms (type=${errInfo.errorType}, status=${errInfo.statusCode})`,
-      );
       if (anyChunkYielded) {
         return;
       }
       if (errInfo.errorType === 'invalid_key') {
+        console.info(
+          `[AI Info] Stream ${model} returned ${errInfo.statusCode} (${errInfo.errorType}) after ${Date.now() - t0}ms`,
+        );
         break;
       }
+      console.info(
+        `[AI Info] Stream ${model} attempt ended after ${Date.now() - t0}ms (type=${errInfo.errorType}, status=${errInfo.statusCode})`,
+      );
     }
   }
 
@@ -763,13 +832,17 @@ app.get('/api/time', (req, res) => {
 // API Health / Status
 app.get(['/api/status', '/api/health'], (req, res) => {
   const serverKey = getServerApiKey();
-  const hasValidFormatKey = Boolean(serverKey && serverKey.startsWith('AIza') && serverKey.length >= 20);
+  const hasValidFormatKey = Boolean(
+    serverKey && ((serverKey.startsWith('AIza') && serverKey.length >= 20) || serverKey.startsWith('__AISTUDIO_')),
+  );
+  const effectiveValid = hasValidFormatKey && !isServerKeyCurrentlyMarkedInvalid();
   res.json({
     status: 'online',
     character: 'Alya & Jarvis Dual Engine',
-    hasGeminiKey: hasValidFormatKey,
+    hasGeminiKey: effectiveValid,
     serverKeyConfigured: Boolean(serverKey),
-    models: ['gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash-lite-tts'],
+    serverKeyValid: effectiveValid,
+    models: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.8-flash-lite-tts'],
     serverYear: new Date().getFullYear(),
   });
 });
@@ -1324,6 +1397,38 @@ app.get('/api/user/export', (req, res) => {
   });
 });
 
+app.post('/api/user/import', (req, res) => {
+  const auth = getUserFromRequest(req);
+  if (!auth) {
+    res.status(401).json({ error: 'Unauthorized. Valid user session token required.' });
+    return;
+  }
+  const bundle =
+    req.body?.exportBundle ||
+    req.body?.exportPayload ||
+    req.body?.backup ||
+    req.body ||
+    {};
+  const result = adminStore.importOwnUserData(auth.user.id, {
+    profile: bundle.profile || bundle.user,
+    chats: bundle.chats || bundle.userData?.chats,
+    memories: bundle.memories || bundle.userData?.memories,
+    onboardingPreferences:
+      bundle.onboardingPreferences || bundle.userData?.onboardingPreferences,
+    mergeWithExisting: req.body?.mergeWithExisting !== false,
+  });
+  if (!result.success) {
+    res.status(400).json({ error: result.error || 'Failed to import AI backup.' });
+    return;
+  }
+  res.json({
+    success: true,
+    user: result.user,
+    userData: result.userData,
+    data: result.userData,
+  });
+});
+
 app.delete('/api/auth/account', (req, res) => {
   const auth = getUserFromRequest(req);
   if (!auth) {
@@ -1488,9 +1593,10 @@ app.put('/api/user/preferences', (req, res) => {
 
 // Key validation
 app.post('/api/validate-key', async (req, res) => {
+  const userKey = ((req.body?.apiKey || req.body?.userApiKey || req.headers['x-gemini-api-key'] || '') as string).trim();
+  const cleanUserKey = sanitizeApiKey(userKey);
   try {
-    const userKey = ((req.body?.apiKey || req.headers['x-gemini-api-key'] || '') as string).trim();
-    const client = getAIInstance(userKey);
+    const client = getAIInstance(cleanUserKey);
     if (!client) {
       res.json({
         valid: false,
@@ -1505,10 +1611,13 @@ app.post('/api/validate-key', async (req, res) => {
     }, 6000);
 
     const testResponse: any = await testPromise;
+    if (!isLikelyUsableKeyString(cleanUserKey)) {
+      markServerKeyValidity(getServerApiKey(), true);
+    }
     if (testResponse && testResponse.text) {
       res.json({
         valid: true,
-        message: 'Connected successfully to Gemini 3.8 Flash! Neural engine active.',
+        message: 'Connected successfully to Gemini 4 Hydrogen! Neural engine active.',
       });
     } else {
       res.json({
@@ -1518,6 +1627,9 @@ app.post('/api/validate-key', async (req, res) => {
     }
   } catch (err: any) {
     const errInfo = getGeminiErrorMessage(err);
+    if (errInfo.errorType === 'invalid_key' && !isLikelyUsableKeyString(cleanUserKey)) {
+      markServerKeyValidity(getServerApiKey(), false);
+    }
     res.json({
       valid: false,
       errorType: errInfo.errorType,
@@ -1561,10 +1673,10 @@ app.post('/api/chat', async (req, res) => {
     });
 
     if (candidates.length === 0) {
-      console.warn('[AI Diagnostic] /api/chat failed: no GEMINI_API_KEY configured in server environment or request.');
+      console.info('[AI Info] /api/chat: no GEMINI_API_KEY configured in server environment or request.');
       res.status(401).json({
         error:
-          'No Gemini API key is configured. Please set GEMINI_API_KEY in the server environment or enter your Gemini API key in Settings.',
+          'No Gemini API key is configured. Please set GEMINI_API_KEY in Settings > Secrets or enter your Gemini API key in App Settings.',
         errorType: 'missing_key',
         isHighDemand: false,
         retryable: false,
@@ -1608,6 +1720,10 @@ app.post('/api/chat', async (req, res) => {
             15000,
           );
 
+          if (candidate.source === 'server_env_key') {
+            markServerKeyValidity(candidate.key, true);
+          }
+
           const rawText = response.text || '';
           let emotion = 'normal';
           let cleanText = rawText;
@@ -1627,7 +1743,11 @@ app.post('/api/chat', async (req, res) => {
           };
         } catch (candidateErr: any) {
           lastCandidateError = candidateErr;
-          console.warn(`[AI Diagnostic] /api/chat candidate (${candidate.source}) failed.`);
+          const cErrInfo = getGeminiErrorMessage(candidateErr);
+          if (candidate.source === 'server_env_key' && cErrInfo.errorType === 'invalid_key') {
+            markServerKeyValidity(candidate.key, false);
+          }
+          console.info(`[AI Info] /api/chat candidate (${candidate.source}) could not complete request.`);
         }
       }
       throw lastCandidateError || new Error('All AI key candidates failed.');
@@ -1646,9 +1766,15 @@ app.post('/api/chat', async (req, res) => {
     }
   } catch (error: any) {
     const errInfo = getGeminiErrorMessage(error);
-    console.error(
-      `[AI Diagnostic] /api/chat error response: type=${errInfo.errorType}, status=${errInfo.statusCode}, retryable=${errInfo.retryable}`,
-    );
+    if (errInfo.statusCode >= 500) {
+      console.error(
+        `[AI Diagnostic] /api/chat error response: type=${errInfo.errorType}, status=${errInfo.statusCode}, retryable=${errInfo.retryable}`,
+      );
+    } else {
+      console.info(
+        `[AI Info] /api/chat handled response: type=${errInfo.errorType}, status=${errInfo.statusCode}`,
+      );
+    }
 
     res.status(errInfo.statusCode || 500).json({
       error: errInfo.message,
@@ -1662,6 +1788,16 @@ app.post('/api/chat', async (req, res) => {
 
 // STREAMING SSE CHAT
 app.post('/api/chat/stream', async (req, res) => {
+  let sseStarted = false;
+  const ensureSseHeaders = () => {
+    if (sseStarted) return;
+    sseStarted = true;
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+  };
+
   try {
     const {
       message,
@@ -1683,26 +1819,19 @@ app.post('/api/chat/stream', async (req, res) => {
 
     const effectiveMessage = (message || '').trim() || 'Inspect this image and explain what is visible.';
 
-    res.setHeader('Content-Type', 'text/event-stream');
-    res.setHeader('Cache-Control', 'no-cache');
-    res.setHeader('Connection', 'keep-alive');
-
     const userKey = clientApiKey || altClientApiKey || (req.headers['x-gemini-api-key'] as string);
     const candidates = getAICandidates(userKey);
 
     if (candidates.length === 0) {
-      console.warn('[AI Diagnostic] /api/chat/stream failed: no GEMINI_API_KEY configured.');
-      res.write(
-        `data: ${JSON.stringify({
-          error:
-            'No Gemini API key is configured. Please set GEMINI_API_KEY in the server environment or enter your Gemini API key in Settings.',
-          errorType: 'missing_key',
-          isHighDemand: false,
-          retryable: false,
-          done: true,
-        })}\n\n`,
-      );
-      res.end();
+      console.info('[AI Info] /api/chat/stream: no GEMINI_API_KEY configured.');
+      res.status(401).json({
+        error:
+          'No Gemini API key is configured. Please set GEMINI_API_KEY in Settings > Secrets or enter your Gemini API key in App Settings.',
+        errorType: 'missing_key',
+        isHighDemand: false,
+        retryable: false,
+        success: false,
+      });
       return;
     }
 
@@ -1725,7 +1854,6 @@ app.post('/api/chat/stream', async (req, res) => {
           contents,
           config: {
             systemInstruction,
-            temperature: 0.75,
           },
           character,
           userName,
@@ -1745,6 +1873,10 @@ app.post('/api/chat/stream', async (req, res) => {
 
           if (!firstTokenLogged) {
             firstTokenLogged = true;
+            if (candidate.source === 'server_env_key') {
+              markServerKeyValidity(candidate.key, true);
+            }
+            ensureSseHeaders();
             console.log(
               `[AI Diagnostic] Stream Time-to-First-Token (${candidate.source}): ${Date.now() - streamStart}ms`,
             );
@@ -1789,18 +1921,27 @@ app.post('/api/chat/stream', async (req, res) => {
           }
         }
 
-        if (accumulated) {
+        if (accumulated && sseStarted) {
           res.write(`data: ${JSON.stringify({ chunk: accumulated })}\n\n`);
         }
 
-        console.log(`[AI Diagnostic] Stream total duration (${candidate.source}): ${Date.now() - streamStart}ms`);
-        res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-        res.end();
-        streamSucceeded = true;
-        break;
+        if (sseStarted) {
+          console.log(`[AI Diagnostic] Stream total duration (${candidate.source}): ${Date.now() - streamStart}ms`);
+          res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+          res.end();
+          streamSucceeded = true;
+          break;
+        }
       } catch (candidateErr: any) {
         lastStreamError = candidateErr;
-        console.warn(`[AI Diagnostic] /api/chat/stream candidate (${candidate.source}) failed.`);
+        const cErrInfo = getGeminiErrorMessage(candidateErr);
+        if (candidate.source === 'server_env_key' && cErrInfo.errorType === 'invalid_key') {
+          markServerKeyValidity(candidate.key, false);
+        }
+        console.info(`[AI Info] /api/chat/stream candidate (${candidate.source}) could not complete stream.`);
+        if (sseStarted) {
+          break;
+        }
       }
     }
 
@@ -1809,9 +1950,26 @@ app.post('/api/chat/stream', async (req, res) => {
     }
   } catch (error: any) {
     const errInfo = getGeminiErrorMessage(error);
-    console.error(
-      `[AI Diagnostic] /api/chat/stream error response: type=${errInfo.errorType}, status=${errInfo.statusCode}, retryable=${errInfo.retryable}`,
-    );
+    if (errInfo.statusCode >= 500) {
+      console.error(
+        `[AI Diagnostic] /api/chat/stream error response: type=${errInfo.errorType}, status=${errInfo.statusCode}, retryable=${errInfo.retryable}`,
+      );
+    } else {
+      console.info(
+        `[AI Info] /api/chat/stream handled response: type=${errInfo.errorType}, status=${errInfo.statusCode}`,
+      );
+    }
+
+    if (!sseStarted) {
+      res.status(errInfo.statusCode || 500).json({
+        error: errInfo.message,
+        errorType: errInfo.errorType,
+        isHighDemand: errInfo.isHighDemand,
+        retryable: errInfo.retryable,
+        success: false,
+      });
+      return;
+    }
 
     res.write(
       `data: ${JSON.stringify({
@@ -1955,7 +2113,7 @@ ${langInstruction}`;
     res.json({
       analysis: cleanText,
       emotion,
-      visionModel: 'gemini-3.8-flash',
+      visionModel: 'gemini-4-hydrogen',
     });
   } catch (error: any) {
     const isHinglishOrHindi = req.body?.languageMode === 'hinglish' || req.body?.languageMode === 'hindi';
@@ -1997,7 +2155,7 @@ app.post('/api/work/search', async (req, res) => {
 
     try {
       const response = await activeAI.models.generateContent({
-        model: 'gemini-3.8-flash',
+        model: 'gemini-4-hydrogen',
         contents: `You are ${companion === 'jarvis' ? 'Jarvis' : 'Alya'}, acting as an AI Web Browser research engine. User search query: "${query}". Provide a well-structured, clear markdown overview synthesizing the answer. Mention key facts, recent developments, and reliable reference points.`,
         config: {
           tools: [{ googleSearch: {} }],
@@ -2073,7 +2231,7 @@ app.post('/api/work/code-assist', async (req, res) => {
     const systemPrompt = `You are ${companion === 'jarvis' ? 'Jarvis, elite engineering intelligence' : 'Alya, friendly anime senior developer'}. Be accurate, professional, helpful, and concise.`;
 
     const response = await activeAI.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: `${instruction}\n\nLanguage: ${language}\n\n\`\`\`${language}\n${code}\n\`\`\`\n\nUser request: ${prompt || 'No additional prompt'}`,
       config: {
         systemInstruction: systemPrompt,
@@ -2116,7 +2274,7 @@ app.post('/api/work/summarize', async (req, res) => {
     }
 
     const response = await activeAI.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: 'gemini-4-hydrogen',
       contents: `You are ${companion === 'jarvis' ? 'Jarvis' : 'Alya'}, summarizing a web page for the user.\nTitle: "${title}"\nURL: "${url}"\nPage Content:\n${content.slice(0, 10000)}\n\nFormat your response as:\n1. Brief executive summary (2-3 sentences)\n2. 4-5 bullet key takeaways\n3. Estimated reading time`,
     });
 
@@ -2324,7 +2482,7 @@ app.post('/api/tts', async (req, res) => {
     }
 
     const userKey = (clientApiKey || req.body?.userApiKey || req.headers['x-gemini-api-key'] || '') as string;
-    const activeAI = getAIInstance(userKey);
+    const activeAI = getTtsAIInstance(userKey);
 
     if (!activeAI) {
       res.json({ error: 'Gemini API not configured on server', fallback: true, voiceId });
@@ -2464,11 +2622,12 @@ app.post('/api/tts', async (req, res) => {
           }
         } catch (err: any) {
           lastTtsErr = err;
-          console.warn(`[TTS Fallback] ${model} failed after ${Date.now() - ttsStart}ms:`, err?.message?.slice(0, 80));
           const errStr = String(err?.message || err?.status || '').toLowerCase();
-          if (errStr.includes('429') || errStr.includes('quota') || errStr.includes('resource_exhausted')) {
+          if (errStr.includes('401') || errStr.includes('invalid') || errStr.includes('unauthenticated') || errStr.includes('429') || errStr.includes('quota') || errStr.includes('resource_exhausted')) {
+            console.info(`[TTS Info] ${model} fallback triggered after ${Date.now() - ttsStart}ms`);
             break;
           }
+          console.info(`[TTS Info] ${model} attempt ended after ${Date.now() - ttsStart}ms`);
         }
       }
 

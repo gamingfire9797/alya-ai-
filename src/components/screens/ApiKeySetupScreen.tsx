@@ -174,7 +174,7 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
           </h2>
           <p className="text-xs text-slate-300 leading-relaxed font-quicksand">
             Powered by Google's{' '}
-            <span className="text-white font-semibold">Gemini 3.8 Flash</span> engine for
+            <span className="text-white font-semibold">Gemini 4 Hydrogen</span> engine for
             intelligent conversation, low-latency neural voice, and bilingual dialogue.
           </p>
         </div>
@@ -267,7 +267,7 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
             {isTesting ? (
               <>
                 <Loader2 size={14} className="animate-spin text-white" />
-                <span>Validating with Gemini 3.8 Flash...</span>
+                <span>Validating with Gemini 4 Hydrogen...</span>
               </>
             ) : (
               <>
@@ -302,7 +302,7 @@ export const ApiKeySetupScreen: React.FC<ApiKeySetupScreenProps> = ({
       </div>
 
       <div className="relative z-10 text-center text-[10px] text-slate-500 font-mono tracking-wider pt-2">
-        Alya AI • Gemini 3.8 Flash Engine
+        Alya AI • Gemini 4 Hydrogen Engine
       </div>
     </div>
   );

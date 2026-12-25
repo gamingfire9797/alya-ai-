@@ -97,7 +97,7 @@ export default function App() {
   const [showAutoFeaturesModal, setShowAutoFeaturesModal] = useState(false);
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [hasServerKey, setHasServerKey] = useState(true);
-  const [userApiKey, setUserApiKey] = useState<string>(() => Storage.loadApiKey());
+  const [userApiKey, setUserApiKey] = useState<string>(() => Storage.loadApiKey(currentUser?.id));
   const [showStudioModal, setShowStudioModal] = useState(false);
   const [showEditProfileModal, setShowEditProfileModal] = useState(false);
 
@@ -1489,12 +1489,21 @@ export default function App() {
       setIsStreaming(false);
 
       const isRetryable = err?.retryable === true;
-      console.warn('[Chat Diagnostic] AI request failed:', {
-        errorType: err?.errorType || 'network_or_runtime',
-        retryable: isRetryable,
-        retryCount,
-        message: err?.message || String(err),
-      });
+      const isExpectedKeyConfig =
+        err?.errorType === 'invalid_key' || err?.errorType === 'missing_key';
+      if (isExpectedKeyConfig) {
+        if (!userApiKey) {
+          setHasServerKey(false);
+        }
+        console.info('[Chat Info] Gemini API key configuration required:', err?.errorType);
+      } else {
+        console.warn('[Chat Diagnostic] AI request failed:', {
+          errorType: err?.errorType || 'network_or_runtime',
+          retryable: isRetryable,
+          retryCount,
+          message: err?.message || String(err),
+        });
+      }
 
       if (isRetryable && autoFeaturesRef.current.autoRetry && retryCount < 2) {
         setTimeout(() => {
@@ -1811,6 +1820,7 @@ export default function App() {
     activeUserIdRef.current = null;
     Storage.clearAuthSession();
     clearInMemoryUserUiState();
+    setUserApiKey(Storage.loadApiKey());
     setCurrentScreen('onboarding');
     if (token && !token.startsWith('offline_tok_')) {
       apiFetch('/api/auth/logout', {
@@ -1828,6 +1838,7 @@ export default function App() {
     activeUserIdRef.current = null;
     Storage.resetAllLocalAppData();
     clearInMemoryUserUiState();
+    setUserApiKey('');
     setCurrentScreen('onboarding');
     await signOutFirebaseIdentity();
   };
@@ -1861,6 +1872,7 @@ export default function App() {
       Storage.clearAuthSession();
     }
     clearInMemoryUserUiState();
+    setUserApiKey(Storage.loadApiKey());
     setCurrentScreen('onboarding');
   };
 
@@ -1906,6 +1918,7 @@ export default function App() {
     Storage.saveUserProfile(finalProfile);
     setCurrentUser(finalProfile);
     setSessionToken(token);
+    setUserApiKey(Storage.loadApiKey(finalProfile.id));
 
     // 3. Apply companion & language preferences into user-scoped settings
     const nextComp =
@@ -2285,6 +2298,28 @@ export default function App() {
             sessionToken={sessionToken}
             onUpdateProfile={handleUpdateProfile}
             onSaveOnboardingPreferences={handleSaveOnboardingPreferences}
+            onImportUserBackup={(imported) => {
+              const targetUid = imported.profile.id;
+              activeUserIdRef.current = targetUid;
+              setCurrentUser(imported.profile);
+              const activeTok = sessionToken || `local_tok_${targetUid}_${Date.now().toString(36)}`;
+              Storage.saveAuthSession({ token: activeTok, user: imported.profile });
+              const loadedSettings = Storage.loadSettings(targetUid);
+              setSettings(loadedSettings);
+              setCharacter(loadedSettings.selectedCompanion || character);
+              const loadedAuto = loadedSettings.autoFeatures || Storage.loadAutoFeatures(targetUid) || DEFAULT_AUTO_FEATURES;
+              setAutoFeatures(loadedAuto);
+              if (loadedSettings.coreCustomization) {
+                setCoreCustomization(loadedSettings.coreCustomization);
+              }
+              const customBgs = Storage.loadCustomBackgrounds(targetUid);
+              setBackgrounds([...BACKGROUNDS, ...customBgs]);
+              setActiveBackground(Storage.loadBackground(targetUid));
+              setMemories(Storage.loadMemories(targetUid));
+              const comp = loadedSettings.selectedCompanion || character;
+              setMessages(Storage.loadMessages(comp, imported.profile.displayName, targetUid));
+              setUserApiKey(Storage.loadApiKey(targetUid));
+            }}
             onLogoutUser={handleLogoutUser}
             onUpgradeGuestAccount={() => setCurrentScreen('onboarding')}
             onClearChatHistory={handleClearChatHistory}
@@ -2345,7 +2380,7 @@ export default function App() {
               </span>
             </div>
             <h2 className="text-2xl font-bold text-white mb-1">
-              {character === 'jarvis' ? 'Jarvis AI Core v3.8' : 'Alya AI Companion v3.8'}
+              {character === 'jarvis' ? 'Jarvis AI Core v4.0' : 'Alya AI Companion v4.0'}
             </h2>
             <p className="text-sm text-slate-400 max-w-sm mb-6">
               Interactive anime & sci-fi companion with live neural voice synthesis, dynamic time awareness, Hinglish & English adaptation, and hands-free continuous dialogue.
@@ -2357,7 +2392,7 @@ export default function App() {
               </div>
               <div className="flex justify-between py-1 border-b border-white/5">
                 <span className="text-slate-400">AI Intelligence</span>
-                <span className="font-semibold text-white">Gemini 3.8 Flash</span>
+                <span className="font-semibold text-white">Gemini 4 Hydrogen</span>
               </div>
               <div className="flex justify-between py-1 border-b border-white/5">
                 <span className="text-slate-400">Neural TTS</span>

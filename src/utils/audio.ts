@@ -1,6 +1,7 @@
 import { VoiceStyle } from '../types';
 import { LanguageEngine } from './language';
 import { apiFetch } from './apiConfig';
+import { Storage } from './storage';
 
 let audioContext: AudioContext | null = null;
 
@@ -560,7 +561,7 @@ export class CompanionTTS {
 
     const requestPromise = (async () => {
       try {
-        const userApiKey = localStorage.getItem('alya_gemini_api_key_v1') || undefined;
+        const userApiKey = Storage.loadApiKey() || undefined;
         const response = await apiFetch('/api/tts', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

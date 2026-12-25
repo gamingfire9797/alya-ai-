@@ -446,6 +446,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         )}
                       </div>
                       <p className="line-clamp-2 text-[11px] break-words">{msg.text}</p>
+                      {msg.isError && onOpenSettings && (
+                        <div className="mt-1 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenSettings();
+                            }}
+                            className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-[10px] font-semibold text-white transition-colors"
+                          >
+                            Open API Settings
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );

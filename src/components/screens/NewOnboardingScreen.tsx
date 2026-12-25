@@ -42,10 +42,6 @@ import { VOICE_STYLES } from '../../data/initialData';
 import { apiFetch } from '../../utils/apiConfig';
 import { Storage } from '../../utils/storage';
 import {
-  signInWithGooglePopup,
-  getGoogleAuthStatus,
-  checkFirebaseDomainAuthorization,
-  FirebaseDomainDiagnostics,
   tryFirebaseEmailRegister,
   tryFirebaseEmailSignIn,
   trySendFirebasePasswordReset,
@@ -78,7 +74,7 @@ interface NewOnboardingScreenProps {
   onCancelUpgrade?: () => void;
 }
 
-type AuthFlowMode = 'welcome' | 'login' | 'register' | 'guest' | 'google_setup';
+type AuthFlowMode = 'welcome' | 'login' | 'register' | 'guest';
 
 export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
   initialCompanion = 'alya',
@@ -119,15 +115,11 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
     message: '',
   });
 
-  // Google Auth interim state
-  const [googleIdentity, setGoogleIdentity] = useState<{
-    idToken: string;
-    googleSub: string;
-    email: string;
-    displayName: string;
-    photoURL: string;
-  } | null>(null);
-  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  // Local-First Saved Profiles & AI Backup Import state
+  const [savedLocalProfiles, setSavedLocalProfiles] = useState<
+    { user: UserProfile; hasPassword: boolean }[]
+  >(() => Storage.listLocalUserProfiles());
+  const backupFileInputRef = useRef<HTMLInputElement>(null);
 
   // Guest Migration explicit confirmation state
   const isUpgradingFromGuest = Boolean(
@@ -154,49 +146,60 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const bannerInputRef = useRef<HTMLInputElement>(null);
   const [isPlayingGreeting, setIsPlayingGreeting] = useState(false);
-  const googleAuthStatus = getGoogleAuthStatus();
-  const [domainDiag, setDomainDiag] = useState<FirebaseDomainDiagnostics | null>(null);
-  const [showDomainSetupCard, setShowDomainSetupCard] = useState(false);
-  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
-  const [isCheckingDomains, setIsCheckingDomains] = useState(false);
 
   useEffect(() => {
-    let active = true;
-    checkFirebaseDomainAuthorization().then((diag) => {
-      if (active) {
-        setDomainDiag(diag);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
+    setSavedLocalProfiles(Storage.listLocalUserProfiles());
+  }, [flowMode, step]);
 
-  const handleCopyDomain = async (domainText: string) => {
-    try {
-      await navigator.clipboard.writeText(domainText);
-      setCopiedDomain(domainText);
+  const handleSelectLocalProfile = (entry: { user: UserProfile; hasPassword: boolean }) => {
+    CompanionTTS.stop();
+    setIsPlayingGreeting(false);
+    setSubmitError(null);
+    if (entry.hasPassword) {
+      setLoginIdentifier(entry.user.username);
+      setLoginPassword('');
+      setFlowMode('login');
       playChime('click');
-      setTimeout(() => {
-        setCopiedDomain((prev) => (prev === domainText ? null : prev));
-      }, 2000);
-    } catch (_) {}
+      return;
+    }
+    playChime('heart');
+    const u = entry.user;
+    onFinishOnboarding(u, `local_tok_${Date.now().toString(36)}`, {
+      userData: {
+        chats: {
+          alya: Storage.loadMessages('alya', u.displayName, u.id),
+          jarvis: Storage.loadMessages('jarvis', u.displayName, u.id),
+        },
+        memories: Storage.loadMemories(u.id),
+        onboardingPreferences: Storage.loadOnboardingPreferences(u.id),
+      },
+      migratedFromGuestId:
+        isUpgradingFromGuest && confirmMigrateGuest ? existingGuestUser?.id : undefined,
+    });
   };
 
-  const handleRecheckDomainAndRetry = async () => {
-    setIsCheckingDomains(true);
+  const handleImportBackupFromWelcome = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
     setSubmitError(null);
-    const diag = await checkFirebaseDomainAuthorization();
-    setDomainDiag(diag);
-    setIsCheckingDomains(false);
-    if (diag.isCurrentDomainAuthorized) {
-      setShowDomainSetupCard(false);
-      await handleGoogleSignIn();
-    } else {
-      setShowDomainSetupCard(true);
-      setSubmitError(
-        `Domain "${diag.currentHostname}" is still not listed in Firebase project "${diag.projectId}". Please add it in Firebase Console -> Authentication -> Settings -> Authorized domains and click Save.`,
-      );
+    try {
+      const text = await file.text();
+      const result = Storage.importLocalUserData(text, { mergeWithExisting: true });
+      if (!result.success || !result.profile) {
+        setSubmitError(result.error || 'Could not import AI Backup file.');
+        return;
+      }
+      playChime('heart');
+      onFinishOnboarding(result.profile, `local_tok_${Date.now().toString(36)}`, {
+        userData: {
+          chats: result.chats,
+          memories: result.memories,
+          onboardingPreferences: result.onboardingPreferences,
+        },
+      });
+    } catch {
+      setSubmitError('Failed to read AI Backup JSON file.');
     }
   };
 
@@ -350,74 +353,7 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
     }
   };
 
-  // 1. Handle Sign In with Google
-  const handleGoogleSignIn = async () => {
-    CompanionTTS.stop();
-    setIsPlayingGreeting(false);
-    setSubmitError(null);
-    setIsGoogleLoading(true);
-    try {
-      const identity = await signInWithGooglePopup();
-      // Authenticate with backend to check if user already exists
-      const res = await apiFetch('/api/auth/google', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          idToken: identity.idToken,
-          displayName: identity.displayName,
-          companionPreference: selectedCompanion,
-          migrateFromGuestToken:
-            isUpgradingFromGuest && confirmMigrateGuest ? existingGuestToken : undefined,
-          confirmMigrateGuest: Boolean(isUpgradingFromGuest && confirmMigrateGuest),
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Google authentication failed on server.');
-      }
-
-      playChime('heart');
-
-      // If existing user returning, complete immediately and restore their saved data
-      if (!data.isNewUser) {
-        onFinishOnboarding(data.user, data.session.token, {
-          userData: data.userData,
-          migratedFromGuestId:
-            isUpgradingFromGuest && confirmMigrateGuest ? existingGuestUser?.id : undefined,
-        });
-        return;
-      }
-
-      // If new Google user, pre-fill their info and let them customize preferences (Step 4)
-      setGoogleIdentity(identity);
-      setNickname(data.user.displayName || identity.displayName || 'Explorer');
-      setUsername(data.user.username || '');
-      if (identity.photoURL) {
-        setCustomAvatarUrl(identity.photoURL);
-      }
-      setCreatedPayload({
-        profile: data.user,
-        sessionToken: data.session.token,
-        userData: data.userData,
-        migratedFromGuestId:
-          isUpgradingFromGuest && confirmMigrateGuest ? existingGuestUser?.id : undefined,
-      });
-      setFlowMode('google_setup');
-      setStep(4);
-    } catch (err: any) {
-      if (err?.code === 'auth/unauthorized-domain' || err?.diagnostics) {
-        if (err.diagnostics) {
-          setDomainDiag(err.diagnostics);
-        }
-        setShowDomainSetupCard(true);
-      }
-      setSubmitError(err?.message || 'Google Sign-In could not be completed.');
-    } finally {
-      setIsGoogleLoading(false);
-    }
-  };
-
-  // 2. Handle Sign In to Existing Account (Username/Email + Password)
+  // Handle Sign In to Existing Account (Username/Email + Password)
   const handleAccountLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!loginIdentifier.trim()) return;
@@ -547,42 +483,6 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
       (flowMode === 'guest' ? 'Guest Explorer' : 'Explorer');
     const effectiveCompanion = activePrefs?.companionPreference || selectedCompanion;
     const initialMemories = activePrefs ? Storage.preferencesToMemories(activePrefs) : [];
-
-    // If Google user already created on step 1, update their preferences and finish
-    if (flowMode === 'google_setup' && createdPayload) {
-      const updatedUser: UserProfile = {
-        ...createdPayload.profile,
-        displayName: effectiveNickname,
-        companionPreference: effectiveCompanion,
-        onboardingPreferences: activePrefs || undefined,
-      };
-      try {
-        await apiFetch('/api/user/preferences', {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${createdPayload.sessionToken}`,
-          },
-          body: JSON.stringify({
-            preferences: activePrefs,
-            memories: initialMemories,
-          }),
-        });
-      } catch (_) {}
-
-      setCreatedPayload({
-        ...createdPayload,
-        profile: updatedUser,
-        userData: {
-          ...createdPayload.userData,
-          memories: initialMemories,
-          onboardingPreferences: activePrefs,
-        },
-      });
-      setIsSubmitting(false);
-      setShowQuickIntro(true);
-      return;
-    }
 
     try {
       if (flowMode === 'guest') {
@@ -1115,127 +1015,45 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
                 </div>
               )}
 
-              {/* Firebase Authorized Domain Diagnostic & Setup Helper */}
-              {domainDiag && (!domainDiag.isCurrentDomainAuthorized || showDomainSetupCard) && (
-                <div className="w-full p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-left space-y-2 text-[11px]">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 font-bold text-amber-300">
-                      <Shield size={13} className="shrink-0" />
-                      <span>Firebase Domain Authorization Needed</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowDomainSetupCard((v) => !v)}
-                      className="text-[10px] text-amber-200/80 hover:text-white underline"
-                    >
-                      {showDomainSetupCard ? 'Hide Details' : 'Setup Steps'}
-                    </button>
+              {/* Saved Local Profiles Switcher (when local profiles exist on this device) */}
+              {savedLocalProfiles.length > 0 && (
+                <div className="w-full p-2.5 rounded-2xl bg-white/5 border border-white/10 space-y-1.5 text-left">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-slate-300 px-1">
+                    <span>Saved Local Profiles on Device</span>
+                    <span className="text-[10px] font-mono text-pink-300">
+                      {savedLocalProfiles.length} {savedLocalProfiles.length === 1 ? 'Profile' : 'Profiles'}
+                    </span>
                   </div>
-
-                  <p className="text-slate-300 leading-snug">
-                    Firebase project <span className="font-mono text-amber-200">{domainDiag.projectId}</span> does not yet authorize <span className="font-mono text-white">{domainDiag.currentHostname}</span> for Google Sign-In.
-                  </p>
-
-                  {showDomainSetupCard && (
-                    <div className="space-y-2 pt-1 border-t border-amber-500/20">
-                      <p className="text-[10px] text-slate-300">
-                        Add these domains in <strong>Firebase Console → Authentication → Settings → Authorized domains</strong>:
-                      </p>
-                      <div className="space-y-1">
-                        {domainDiag.requiredDomains.map((item) => (
-                          <div
-                            key={item.domain}
-                            className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-xl bg-black/40 border border-white/10"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="text-[9px] text-slate-400 flex items-center gap-1">
-                                <span>{item.label}</span>
-                                {item.isAuthorized ? (
-                                  <span className="text-emerald-400 font-semibold">• Authorized</span>
-                                ) : (
-                                  <span className="text-amber-300 font-semibold">• Missing</span>
-                                )}
-                              </div>
-                              <div className="font-mono text-[10px] text-white truncate">
-                                {item.domain}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyDomain(item.domain)}
-                              className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-white flex items-center gap-1 shrink-0"
-                            >
-                              {copiedDomain === item.domain ? (
-                                <>
-                                  <Check size={11} className="text-emerald-400" />
-                                  <span>Copied</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy size={11} />
-                                  <span>Copy</span>
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-
+                  <div className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                    {savedLocalProfiles.map((entry) => (
                       <button
+                        key={entry.user.id}
                         type="button"
-                        onClick={handleRecheckDomainAndRetry}
-                        disabled={isCheckingDomains || isGoogleLoading}
-                        className="w-full py-1.5 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-semibold text-[11px] flex items-center justify-center gap-1.5 transition-all"
+                        onClick={() => handleSelectLocalProfile(entry)}
+                        className="w-full px-2.5 py-1.5 rounded-xl bg-black/40 hover:bg-white/10 border border-white/10 flex items-center justify-between text-xs transition-all"
                       >
-                        <RefreshCw size={12} className={isCheckingDomains ? 'animate-spin' : ''} />
-                        <span>
-                          {isCheckingDomains
-                            ? 'Checking Firebase Authorized Domains...'
-                            : 'I Added the Domain — Re-check & Retry Google Sign-In'}
+                        <div className="flex items-center gap-2 min-w-0">
+                          <User size={13} className="text-pink-400 shrink-0" />
+                          <div className="truncate text-left">
+                            <span className="font-bold text-white">{entry.user.displayName}</span>
+                            <span className="text-[10px] text-slate-400 ml-1.5 font-mono">
+                              @{entry.user.username}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="text-[10px] px-2 py-0.5 rounded-lg bg-pink-500/20 text-pink-200 font-semibold shrink-0 flex items-center gap-1">
+                          {entry.hasPassword && <Lock size={10} />}
+                          <span>{entry.hasPassword ? 'Sign In' : 'Open'}</span>
                         </span>
                       </button>
-                    </div>
-                  )}
+                    ))}
+                  </div>
                 </div>
               )}
 
-              {/* Auth Options */}
+              {/* Local-First Auth & Backup Options */}
               <div className="w-full space-y-2 pt-1">
-                {/* 1. Sign in with Google */}
-                {googleAuthStatus.configured && (
-                  <button
-                    type="button"
-                    onClick={handleGoogleSignIn}
-                    disabled={isGoogleLoading}
-                    className="w-full py-2.5 px-4 rounded-2xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 bg-white text-slate-900 hover:bg-slate-100 transition-all shadow-lg active:scale-95 disabled:opacity-50"
-                  >
-                    {isGoogleLoading ? (
-                      <Loader2 size={16} className="animate-spin text-slate-700" />
-                    ) : (
-                      <svg className="w-4 h-4" viewBox="0 0 24 24">
-                        <path
-                          fill="#4285F4"
-                          d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                        />
-                        <path
-                          fill="#34A853"
-                          d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                        />
-                        <path
-                          fill="#FBBC05"
-                          d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                        />
-                        <path
-                          fill="#EA4335"
-                          d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                        />
-                      </svg>
-                    )}
-                    <span>{isGoogleLoading ? 'Connecting to Google...' : 'Sign in with Google'}</span>
-                  </button>
-                )}
-
-                {/* 2. Create New Alya Account */}
+                {/* 1. Create New Alya Profile / Account */}
                 <button
                   type="button"
                   onClick={() => {
@@ -1253,10 +1071,10 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
                   }`}
                 >
                   <UserCheck size={16} />
-                  <span>Create Account (Username & Password)</span>
+                  <span>Create New Profile (Username & Password)</span>
                 </button>
 
-                {/* 3. Sign in to Existing Account + Continue as Guest */}
+                {/* 2. Sign in to Existing Profile + Continue as Guest */}
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -1292,6 +1110,23 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
                     </button>
                   )}
                 </div>
+
+                {/* 3. Import AI Backup (.json) */}
+                <button
+                  type="button"
+                  onClick={() => backupFileInputRef.current?.click()}
+                  className="w-full py-2 px-3 rounded-2xl font-semibold text-xs flex items-center justify-center gap-1.5 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-300 transition-all active:scale-95"
+                >
+                  <Upload size={13} />
+                  <span>Import AI Backup (.json)</span>
+                </button>
+                <input
+                  ref={backupFileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={handleImportBackupFromWelcome}
+                />
               </div>
             </div>
           )}
@@ -1583,18 +1418,10 @@ export const NewOnboardingScreen: React.FC<NewOnboardingScreenProps> = ({
                     setSelectedCompanion(prefs.companionPreference);
                     onSelectCompanion(prefs.companionPreference);
                   }
-                  if (flowMode === 'google_setup') {
-                    handleFinalizeSetup(prefs);
-                  } else {
-                    setStep(5);
-                  }
+                  setStep(5);
                 }}
                 onSkip={() => {
-                  if (flowMode === 'google_setup') {
-                    handleFinalizeSetup(null);
-                  } else {
-                    setStep(5);
-                  }
+                  setStep(5);
                 }}
                 submitLabel="Save Preferences & Continue"
               />
